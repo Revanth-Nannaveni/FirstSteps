@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.db
+backend/data/
+node_modules/
+dist/
+.pytest_cache/
+*.db.bak*
+*.tsbuildinfo
+.claude/

@@ -1,0 +1,279 @@
+import { useState } from "react";
+
+import {
+  api, BLANK_GARMENT, type Garment, type ProductData, type ProductDataOptions, type Style, type TechPackExtract,
+} from "../api";
+import { useLoad } from "../hooks";
+import NumInput from "./NumInput";
+
+type TextKey = { [K in keyof Garment]: Garment[K] extends string ? K : never }[keyof Garment];
+type NumKey = { [K in keyof Garment]: Garment[K] extends number | null ? K : never }[keyof Garment];
+type ListKey = { [K in keyof Garment]: Garment[K] extends string[] ? K : never }[keyof Garment];
+
+const AOP = "AOP (All Over Print)";
+const YARN_DYED = ["Yarn Dyed Stripe", "Yarn Dyed Check"];
+
+interface Props {
+  style: Style;
+  onSaved: (style: Style) => void;
+}
+
+/**
+ * Tech pack analysis following First Steps' checklist: the pack, then per garment its product, fabric,
+ * printing, finish, construction, embellishment and trims. Lists what is still missing before matching.
+ */
+export default function ProductDataForm({ style, onSaved }: Props) {
+  const options = useLoad(api.productDataOptions, []);
+  const [data, setData] = useState<ProductData>(style.product_data ?? { pack_type: "", garments: [{ ...BLANK_GARMENT, name: "G1" }] });
+  const [open, setOpen] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const [read, setRead] = useState<TechPackExtract | null>(null);
+  const opts: ProductDataOptions = options.data ?? {};
+
+  /** Upload a tech pack (optional) and let AI read the product data from the style's tech pack files. */
+  async function readTechPack(file?: File) {
+    setReading(true);
+    setError(null);
+    try {
+      if (file) await api.uploadDocument(style.id, file, "techpack");
+      const result = await api.extract(style.id);
+      setRead(result);
+      setData({ ...result.product_data, garments: result.product_data.garments.length ? result.product_data.garments : data.garments });
+      setOpen(0);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setReading(false);
+    }
+  }
+
+  const setGarment = (i: number, patch: Partial<Garment>) =>
+    setData({ ...data, garments: data.garments.map((g, j) => (j === i ? { ...g, ...patch } : g)) });
+
+  async function save() {
+    setSaving(true);
+    try {
+      onSaved(await api.updateStyle(style.id, { product_data: data }));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div>
+      {error && <div className="error">{error}</div>}
+      <section className="card ai-read">
+        <div className="row">
+          <div>
+            <h2 style={{ margin: 0 }}>Read from tech pack</h2>
+            <div className="small muted">
+              AI reads the pack, garments, fabrics, prints and embroidery from the uploaded tech pack (image or PDF).
+              Check the result, fill what is missing, then save.
+            </div>
+          </div>
+          <span className="spacer" />
+          <label className="button-like">
+            Upload and read
+            <input type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf" hidden disabled={reading}
+                   onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) readTechPack(f); }} />
+          </label>
+          <button className="primary" disabled={reading} onClick={() => readTechPack()}>
+            {reading ? "Reading…" : "Read uploaded tech pack"}
+          </button>
+        </div>
+        {read && (
+          <div style={{ marginTop: 12 }}>
+            <div className="notice">
+              Read {read.product_data.garments.length} garment(s) and {read.product_data.fabric_lines?.length ?? 0} fabric line(s)
+              {read.customer && ` for ${read.customer}`}{read.pack_description && ` (${read.pack_description})`}. Nothing is saved until you
+              save the product data.
+              {read.uncertain.length > 0 && <div className="small" style={{ marginTop: 4 }}>Please check: {read.uncertain.join("; ")}.</div>}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="row">
+          <h2 style={{ margin: 0 }}>A. Pack configuration</h2>
+          <span className="spacer" />
+          <label className="field" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>Pack type
+            <select value={data.pack_type} onChange={(e) => setData({ ...data, pack_type: e.target.value })}>
+              <option value="">Choose…</option>
+              {opts.pack_type?.map((o) => <option key={o}>{o}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="form-grid" style={{ marginTop: 12 }}>
+          <label className="field">Customer style no.<input value={data.style_no ?? ""} onChange={(e) => setData({ ...data, style_no: e.target.value })} /></label>
+          <label className="field">Customer season<input value={data.customer_season ?? ""} onChange={(e) => setData({ ...data, customer_season: e.target.value })} /></label>
+          <label className="field">Country of origin<input value={data.country_of_origin ?? ""} onChange={(e) => setData({ ...data, country_of_origin: e.target.value })} /></label>
+        </div>
+        {!!data.fabric_lines?.length && (
+          <>
+            <h3 className="section">Fabric lines from the tech pack</h3>
+            <div style={{ overflowX: "auto" }}>
+              <table>
+                <thead>
+                  <tr><th>Garment</th><th>Part</th><th>Fabric</th><th>Composition</th><th>Construction</th><th className="num">GSM</th><th>Colour</th><th>Print</th></tr>
+                </thead>
+                <tbody>
+                  {data.fabric_lines.map((l, i) => (
+                    <tr key={i} title={l.line_text}>
+                      <td>{l.garment}</td><td>{l.part}</td><td>{l.fabric_code}</td><td>{l.composition}</td><td>{l.construction}</td>
+                      <td className="num">{l.gsm ?? ""}</td><td>{l.colour_code} {l.colour_name}</td>
+                      <td>{[l.print_reference, l.print_technique].filter(Boolean).join(" · ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+        <div className="row garment-tabs">
+          {data.garments.map((g, i) => (
+            <button key={i} className={open === i ? "primary" : ""} onClick={() => setOpen(i)}>
+              {g.name || `Garment ${i + 1}`}{g.product_category && ` · ${g.product_category}`}
+            </button>
+          ))}
+          <button className="link" onClick={() => {
+            setData({ ...data, garments: [...data.garments, { ...BLANK_GARMENT, name: `G${data.garments.length + 1}` }] });
+            setOpen(data.garments.length);
+          }}>+ Add garment</button>
+        </div>
+      </section>
+
+      {data.garments[open] && (
+        <GarmentForm key={open} garment={data.garments[open]} opts={opts} onChange={(patch) => setGarment(open, patch)}
+                     onRemove={data.garments.length > 1 ? () => {
+                       setData({ ...data, garments: data.garments.filter((_, j) => j !== open) });
+                       setOpen(0);
+                     } : undefined} />
+      )}
+
+      <div className="row" style={{ marginBottom: 16 }}>
+        <button className="primary" disabled={saving} onClick={save}>Save product data</button>
+        <span className="muted small">Saving checks what is still missing and finds similar existing products.</span>
+      </div>
+    </div>
+  );
+}
+
+function GarmentForm({ garment: g, opts, onChange, onRemove }: {
+  garment: Garment; opts: ProductDataOptions; onChange: (patch: Partial<Garment>) => void; onRemove?: () => void;
+}) {
+  const text = (key: TextKey, label: string, placeholder = "") => (
+    <label className="field">{label}<input value={g[key]} placeholder={placeholder} onChange={(e) => onChange({ [key]: e.target.value })} /></label>
+  );
+  const pick = (key: TextKey, label: string, list = key) => (
+    <label className="field">{label}
+      <select value={g[key]} onChange={(e) => onChange({ [key]: e.target.value })}>
+        <option value="">–</option>
+        {opts[list]?.map((o) => <option key={o}>{o}</option>)}
+      </select>
+    </label>
+  );
+  const number = (key: NumKey, label: string) => (
+    <label className="field">{label}<NumInput value={g[key]} onChange={(v) => onChange({ [key]: v || null })} /></label>
+  );
+  const chips = (key: ListKey, list = key) => (
+    <div className="chips">
+      {opts[list]?.map((o) => {
+        const on = g[key].includes(o);
+        return (
+          <label key={o} className={`chip ${on ? "on" : ""}`}>
+            <input type="checkbox" checked={on} onChange={() => onChange({ [key]: on ? g[key].filter((x) => x !== o) : [...g[key], o] })} />
+            {o}
+          </label>
+        );
+      })}
+    </div>
+  );
+  const printed = g.embellishments.includes("Placement Print");
+  const embroidered = g.embellishments.some((e) => e === "Embroidery" || e === "Applique");
+
+  return (
+    <section className="card">
+      <div className="row">
+        <h2 style={{ margin: 0 }}>Garment</h2>
+        <span className="spacer" />
+        {onRemove && <button className="link danger" onClick={onRemove}>Remove garment</button>}
+      </div>
+      <div className="form-grid" style={{ marginTop: 10 }}>
+        {text("name", "Tech pack label", "e.g. BS1")}
+        {pick("product_category", "B. Product category")}
+      </div>
+
+      <h3 className="section">C. Fabric</h3>
+      <div className="form-grid">
+        {pick("fabric_composition", "Composition")}
+        {pick("fabric_construction", "Construction")}
+        {number("gsm", "GSM")}
+        {text("yarn_count", "Yarn count", "e.g. 30s combed")}
+        {pick("fabric_classification", "Classification")}
+        {g.fabric_classification === "Solid Dyed" && pick("shade", "Solid shade")}
+      </div>
+
+      {g.fabric_classification === AOP && (
+        <>
+          <h3 className="section">D. AOP</h3>
+          <div className="form-grid">
+            {number("aop_colours", "Print colours (max 10)")}
+            {text("aop_repeat_size", "Repeat size")}
+            {number("aop_coverage_pct", "Coverage %")}
+            {text("aop_ground_colour", "Ground colour")}
+            {pick("aop_technique", "Technique")}
+          </div>
+        </>
+      )}
+      {YARN_DYED.includes(g.fabric_classification) && (
+        <>
+          <h3 className="section">D. Yarn dyed</h3>
+          <div className="form-grid">
+            {number("yarn_colours", "Yarn colours")}
+            {text("stripe_width", "Stripe width")}
+            {pick("stripe_repeat", "Stripe repeat")}
+          </div>
+        </>
+      )}
+
+      <h3 className="section">E. Special finishes</h3>
+      {chips("finishes")}
+
+      <h3 className="section">F. Construction</h3>
+      <div className="form-grid">
+        {pick("neck", "Neck")}
+        {pick("opening", "Opening")}
+      </div>
+      {chips("features")}
+
+      <h3 className="section">G. Embellishment</h3>
+      {chips("embellishments")}
+      {printed && (
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          {pick("print_technique", "Placement print technique")}
+          {text("print_size", "Width × height", "e.g. 8 × 6 cm")}
+          {number("print_colours", "Colours")}
+          {text("print_position", "Position")}
+          {text("print_coverage", "Coverage area")}
+        </div>
+      )}
+      {embroidered && (
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          {pick("embroidery_type", "Embroidery type")}
+          {number("embroidery_stitch_count", "Stitch count")}
+          {text("embroidery_size", "Size")}
+          {number("embroidery_colours", "Colours")}
+        </div>
+      )}
+
+      <h3 className="section">H. Trims and accessories</h3>
+      {chips("trims")}
+    </section>
+  );
+}
