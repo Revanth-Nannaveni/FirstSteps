@@ -13,11 +13,10 @@ from pathlib import Path
 import anthropic
 from pydantic import BaseModel, create_model
 
+from . import documents
 from .product_data import OPTIONS, FabricLine, Garment, ProductData
 
 MODEL = os.environ.get("EXTRACTION_MODEL", "claude-opus-5-5")
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
-PDF = ".pdf"
 
 
 class ExtractionError(RuntimeError):
@@ -30,6 +29,7 @@ class TechPackExtract(BaseModel):
     customer: str
     product_data: ProductData
     uncertain: list[str]  # fields filled by inference rather than read directly, as "BS4: fabric classification"
+    sources: list[str] = []  # what each uploaded file was sent as, and anything left out
 
 
 # The schema sent to the model. Structured output rejects schemas with many optional or nullable fields
@@ -84,6 +84,8 @@ def _to_extract(out: ModelOutput) -> TechPackExtract:
 
 
 SYSTEM = """You read garment tech packs for First Steps Babywear's costing team and extract product data.
+The material may be tech pack pages, design artwork, buyer CADs, line sheets or quote sheets (as text), in any mix;
+combine what they say about the same style.
 
 Fill the schema from what the document shows. Rules:
 - Garments: one entry per garment in the pack, named exactly as the document labels it (e.g. "BS1" for "BS - 1").
@@ -104,16 +106,6 @@ Fill the schema from what the document shows. Rules:
 
 Choices:
 """ + "\n".join(f"- {key}: {', '.join(values)}" for key, values in OPTIONS.items())
-
-
-def _content_block(path: Path) -> dict:
-    suffix = path.suffix.lower()
-    data = base64.standard_b64encode(path.read_bytes()).decode("utf-8")
-    if suffix in IMAGE_TYPES:
-        return {"type": "image", "source": {"type": "base64", "media_type": IMAGE_TYPES[suffix], "data": data}}
-    if suffix == PDF:
-        return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}}
-    raise ExtractionError(f"{path.name}: only images (png, jpg, webp, gif) and PDFs can be read")
 
 
 def call_model(content: list[dict]) -> TechPackExtract:
@@ -150,10 +142,15 @@ def call_model(content: list[dict]) -> TechPackExtract:
 
 def extract(paths: list[Path]) -> TechPackExtract:
     if not paths:
-        raise ExtractionError("upload the tech pack (image or PDF) first")
-    content = [_content_block(p) for p in paths]
-    content.append({"type": "text", "text": "Extract the product data from this tech pack."})
+        raise ExtractionError("upload the tech pack first")
+    try:
+        batch = documents.to_batch(paths)
+    except documents.DocumentError as e:
+        raise ExtractionError(str(e))
+    content = batch.blocks + [{"type": "text", "text": (
+        "Extract the product data from this tech pack. The files are: " + "; ".join(batch.notes) + ".")}]
     result = call_model(content)
+    result.sources = batch.notes
     # Belt and braces: drop any choice the model returned that is not on First Steps' lists.
     for garment in result.product_data.garments:
         for key, values in OPTIONS.items():

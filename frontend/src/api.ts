@@ -84,7 +84,7 @@ export interface ProductData {
   pack_type: string; garments: Garment[]; fabric_lines?: TechPackFabricLine[];
   style_no?: string; customer_season?: string; country_of_origin?: string;
 }
-export interface TechPackExtract { pack_description: string; customer: string; product_data: ProductData; uncertain: string[] }
+export interface TechPackExtract { pack_description: string; customer: string; product_data: ProductData; uncertain: string[]; sources?: string[] }
 export type ProductDataOptions = Record<string, string[]>;
 export const BLANK_GARMENT: Garment = {
   name: "", product_category: "", fabric_composition: "", fabric_construction: "", gsm: null, yarn_count: "",

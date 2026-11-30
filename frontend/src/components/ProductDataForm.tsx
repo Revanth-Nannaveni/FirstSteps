@@ -11,6 +11,8 @@ type NumKey = { [K in keyof Garment]: Garment[K] extends number | null ? K : nev
 type ListKey = { [K in keyof Garment]: Garment[K] extends string[] ? K : never }[keyof Garment];
 
 const AOP = "AOP (All Over Print)";
+/** What "Upload and read" accepts; the server converts each into something the AI can read. */
+const TECH_PACK_TYPES = ".pdf,.ai,.png,.jpg,.jpeg,.webp,.gif,.tif,.tiff,.bmp,.xlsx,.xlsm,.csv,.txt,.pptx,.docx,.zip";
 const YARN_DYED = ["Yarn Dyed Stripe", "Yarn Dyed Check"];
 
 interface Props {
@@ -72,14 +74,15 @@ export default function ProductDataForm({ style, onSaved }: Props) {
           <div>
             <h2 style={{ margin: 0 }}>Read from tech pack</h2>
             <div className="small muted">
-              AI reads the pack, garments, fabrics, prints and embroidery from the uploaded tech pack (image or PDF).
+              AI reads the pack, garments, fabrics, prints and embroidery from the uploaded tech pack, designs and artwork:
+              PDF, Illustrator, images (incl. TIFF), Excel line sheets, PowerPoint, Word or a zip of these.
               Check the result, fill what is missing, then save.
             </div>
           </div>
           <span className="spacer" />
           <label className="button-like">
             Upload and read
-            <input type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf" hidden disabled={reading}
+            <input type="file" accept={TECH_PACK_TYPES} hidden disabled={reading}
                    onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) readTechPack(f); }} />
           </label>
           <button className="primary" disabled={reading} onClick={() => readTechPack()}>
@@ -93,6 +96,12 @@ export default function ProductDataForm({ style, onSaved }: Props) {
               {read.customer && ` for ${read.customer}`}{read.pack_description && ` (${read.pack_description})`}. Nothing is saved until you
               save the product data.
               {read.uncertain.length > 0 && <div className="small" style={{ marginTop: 4 }}>Please check: {read.uncertain.join("; ")}.</div>}
+              {!!read.sources?.length && (
+                <details className="small" style={{ marginTop: 4 }}>
+                  <summary>Files read ({read.sources.length})</summary>
+                  <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{read.sources.map((s) => <li key={s}>{s}</li>)}</ul>
+                </details>
+              )}
             </div>
           </div>
         )}

@@ -60,6 +60,21 @@ proposal for the form:
 - the header (customer style no., season, country of origin)
 - every fabric line (fabric code, composition, construction, GSM, colour, print reference and technique)
 
+Customers send many formats, so `backend/app/documents.py` converts each upload before the call:
+
+| Upload | Sent to the AI as |
+|---|---|
+| PDF up to 20 MB and 100 pages | the PDF itself (text and pages) |
+| Larger PDF, Illustrator (.ai, PDF-compatible) | each page rendered to a 1568 px JPEG |
+| PNG / JPG / WebP / GIF up to 4.5 MB | the image itself |
+| TIFF, BMP, larger images | resized JPEG (every TIFF frame) |
+| Excel (.xlsx), CSV, text | text, sheet by sheet |
+| PowerPoint (.pptx), Word (.docx) | slide or document text plus the pictures |
+| Zip (nested up to 2 levels) | each file inside, converted as above; repeated files once |
+
+One request holds up to 60 pages or pictures and 24 MB; anything beyond is left out and listed under
+"Files read" with the result. Pattern CAD files (.dxf, .mdl, .rul) are not read.
+
 Values outside First Steps' lists are dropped and flagged; anything the document doesn't state stays blank,
 so the missing-information prompt asks for it. Nothing is saved until the user saves the product data.
 On the Costing tab, "Fill fabric lines from tech pack" turns the fabric lines into costing lines, with the shade

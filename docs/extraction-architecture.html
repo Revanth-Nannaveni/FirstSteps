@@ -1,0 +1,394 @@
+<title>Tech Pack Extraction Architecture</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column; diagrams break out to a wider track and scroll sideways on phones. */
+:root {
+  --bg: #f6f5f4;
+  --surface: #ffffff;
+  --ink: #212121;
+  --muted: #62605e;
+  --line: #dedbd8;
+  --chrome: #363839;
+  --accent: #f16338;
+  --accent-ink: #b8431f;
+  --accent-soft: #fdebe5;
+  --ok: #1f7a43;
+  --ext: #3d5a80;
+  --ext-soft: #e6edf5;
+  --store-soft: #efeeec;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1c1d1e; --surface: #262829; --ink: #ecebea; --muted: #a8a5a2; --line: #3c3e40;
+    --chrome: #111213; --accent: #f47a55; --accent-ink: #f8a185; --accent-soft: #3b2a24;
+    --ok: #5cc48a; --ext: #8fb1d9; --ext-soft: #23303f; --store-soft: #303233; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1c1d1e; --surface: #262829; --ink: #ecebea; --muted: #a8a5a2; --line: #3c3e40;
+  --chrome: #111213; --accent: #f47a55; --accent-ink: #f8a185; --accent-soft: #3b2a24;
+  --ok: #5cc48a; --ext: #8fb1d9; --ext-soft: #23303f; --store-soft: #303233; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.6 var(--body); }
+.wrap { max-width: 1040px; margin: 0 auto; padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.prose { max-width: 720px; }
+header { display: grid; gap: 10px; margin-bottom: 36px; }
+.eyebrow { font: 600 12px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--accent-ink); }
+h1 { font: 700 clamp(28px, 5vw, 40px)/1.1 var(--display); margin: 0; text-wrap: balance; letter-spacing: -.01em; }
+h2 { font: 600 22px/1.25 var(--display); margin: 48px 0 12px; text-wrap: balance; }
+h3 { font: 600 15px/1.3 var(--body); margin: 24px 0 8px; }
+p { margin: 0 0 12px; }
+.lede { font-size: 17px; color: var(--muted); max-width: 680px; }
+code, .mono { font-family: var(--mono); font-size: 13px; }
+code { background: var(--store-soft); padding: 1px 5px; border-radius: 4px; }
+.figure { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin: 16px 0 8px; overflow-x: auto; }
+.figure svg { display: block; min-width: 860px; width: 100%; height: auto; }
+.caption { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.table { overflow-x: auto; margin: 12px 0; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+td:first-child { white-space: nowrap; font-weight: 500; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+.fact { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.fact b { display: block; font: 600 20px/1.2 var(--display); font-variant-numeric: tabular-nums; }
+.fact span { font-size: 13px; color: var(--muted); }
+ul { margin: 0 0 12px; padding-left: 20px; } li { margin: 4px 0; }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-ink); }
+footer { margin-top: 56px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+
+/* SVG roles, all from tokens */
+.d-zone { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.d-zone-label { fill: var(--muted); font: 600 12px var(--body); letter-spacing: .06em; text-transform: uppercase; }
+.d-box { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.d-key { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.d-ext { fill: var(--ext-soft); stroke: var(--ext); stroke-width: 1.5; }
+.d-store { fill: var(--store-soft); stroke: var(--line); stroke-width: 1.2; }
+.d-title { fill: var(--ink); font: 600 14px var(--body); }
+.d-sub { fill: var(--muted); font: 12px var(--body); }
+.d-code { fill: var(--muted); font: 11.5px var(--mono); }
+.d-arrow { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+.d-arrow-key { stroke: var(--accent); stroke-width: 2; fill: none; }
+.d-head { fill: var(--muted); } .d-head-key { fill: var(--accent); }
+.d-label { fill: var(--muted); font: 11.5px var(--body); }
+.d-num { fill: var(--accent); }
+.d-num-t { fill: #fff; font: 700 12px var(--body); }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">First Steps Babywear · Pre-costing</div>
+    <h1>Tech pack extraction architecture</h1>
+    <p class="lede">How an inquiry's tech pack, designs and line sheets are turned into checklist product data that drives
+      product matching and costing. This covers the full implementation and, in detail, the extraction pipeline.</p>
+  </header>
+
+  <div class="facts">
+    <div class="fact"><b>17 file types</b><span>PDF, Illustrator, images incl. TIFF, Excel, CSV, PowerPoint, Word, zip</span></div>
+    <div class="fact"><b>1 AI call</b><span>per read, Claude Opus 5.5 with structured output</span></div>
+    <div class="fact"><b>~25–35 s</b><span>per read on the Carter's and Blues samples</span></div>
+    <div class="fact"><b>Nothing saved</b><span>until the user checks the result and saves</span></div>
+  </div>
+
+  <section>
+    <h2>1. Implementation architecture</h2>
+    <p class="prose">A React single-page app talks to a FastAPI backend over <code>/api</code>. The backend keeps styles, product data,
+      costings and masters in the database and uploaded files on disk. Only the extraction step leaves the server, as one
+      call to the Claude API.</p>
+    <div class="figure" role="img" aria-label="Implementation architecture: browser, backend and external services">
+      <svg viewBox="0 0 960 520" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+          <marker id="ahk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head-key"/></marker>
+        </defs>
+        <!-- zones -->
+        <rect class="d-zone" x="10" y="10" width="250" height="500" rx="10"/>
+        <text class="d-zone-label" x="26" y="36">Browser · React + Vite</text>
+        <rect class="d-zone" x="290" y="10" width="420" height="500" rx="10"/>
+        <text class="d-zone-label" x="306" y="36">Backend · FastAPI (Python)</text>
+        <rect class="d-zone" x="740" y="10" width="210" height="500" rx="10"/>
+        <text class="d-zone-label" x="756" y="36">Data and external</text>
+
+        <!-- browser -->
+        <rect class="d-key" x="26" y="56" width="218" height="150" rx="8"/>
+        <text class="d-title" x="40" y="80">Product data tab</text>
+        <text class="d-sub" x="40" y="102">Read from tech pack</text>
+        <text class="d-sub" x="40" y="122">Package configuration (A–C)</text>
+        <text class="d-sub" x="40" y="142">Garment checklist (C–H)</text>
+        <text class="d-sub" x="40" y="162">Please check · Files read</text>
+        <text class="d-sub" x="40" y="182">Missing information prompt</text>
+        <rect class="d-box" x="26" y="222" width="218" height="86" rx="8"/>
+        <text class="d-title" x="40" y="246">Similar products</text>
+        <text class="d-sub" x="40" y="268">Match %, differences,</text>
+        <text class="d-sub" x="40" y="286">old cost · Use as base</text>
+        <rect class="d-box" x="26" y="324" width="218" height="86" rx="8"/>
+        <text class="d-title" x="40" y="348">Costing tab</text>
+        <text class="d-sub" x="40" y="370">Fill fabric lines from tech pack</text>
+        <text class="d-sub" x="40" y="388">Old vs new · reason · approval</text>
+        <rect class="d-box" x="26" y="426" width="218" height="68" rx="8"/>
+        <text class="d-title" x="40" y="450">Documents tab</text>
+        <text class="d-sub" x="40" y="472">Upload tech pack / design</text>
+
+        <!-- backend routers -->
+        <rect class="d-box" x="306" y="56" width="180" height="210" rx="8"/>
+        <text class="d-title" x="320" y="80">API routes</text>
+        <text class="d-code" x="320" y="104">POST /styles/{id}/documents</text>
+        <text class="d-code" x="320" y="126">POST /styles/{id}/extract</text>
+        <text class="d-code" x="320" y="148">PATCH /styles/{id}</text>
+        <text class="d-code" x="320" y="170">GET  /styles/{id}/similar</text>
+        <text class="d-code" x="320" y="192">POST …/costings/reprice</text>
+        <text class="d-code" x="320" y="214">POST …/costings</text>
+        <text class="d-sub" x="320" y="244">X-User · maker / checker</text>
+
+        <rect class="d-key" x="512" y="56" width="182" height="74" rx="8"/>
+        <text class="d-title" x="526" y="80">documents.py</text>
+        <text class="d-sub" x="526" y="100">Convert any upload into</text>
+        <text class="d-sub" x="526" y="118">AI-readable content</text>
+        <rect class="d-key" x="512" y="146" width="182" height="74" rx="8"/>
+        <text class="d-title" x="526" y="170">extraction.py</text>
+        <text class="d-sub" x="526" y="190">Prompt, flat schema, call,</text>
+        <text class="d-sub" x="526" y="208">convert and validate</text>
+        <rect class="d-box" x="512" y="236" width="182" height="92" rx="8"/>
+        <text class="d-title" x="526" y="260">product_data.py</text>
+        <text class="d-sub" x="526" y="280">Checklist options</text>
+        <text class="d-sub" x="526" y="298">missing_fields()</text>
+        <text class="d-sub" x="526" y="316">similarity()</text>
+        <rect class="d-box" x="306" y="290" width="180" height="92" rx="8"/>
+        <text class="d-title" x="320" y="314">services.py</text>
+        <text class="d-sub" x="320" y="334">similar_products · reprice</text>
+        <text class="d-sub" x="320" y="352">shade and currency rates</text>
+        <text class="d-sub" x="320" y="370">suggest_blocks</text>
+        <rect class="d-box" x="306" y="398" width="388" height="96" rx="8"/>
+        <text class="d-title" x="320" y="422">engine/costing.py</text>
+        <text class="d-sub" x="320" y="444">Fabric rate (yarn + process chain), trims, CMT = SAM × CPM,</text>
+        <text class="d-sub" x="320" y="462">markup or margin terms, round-off. Matches the legacy AW-26 sheets.</text>
+        <text class="d-sub" x="320" y="480">Excel and printable cost sheet export</text>
+
+        <!-- data / external -->
+        <rect class="d-ext" x="756" y="56" width="178" height="110" rx="8"/>
+        <text class="d-title" x="770" y="80">Claude API</text>
+        <text class="d-code" x="770" y="102">claude-opus-5-5</text>
+        <text class="d-sub" x="770" y="122">Structured output</text>
+        <text class="d-sub" x="770" y="140">ANTHROPIC_API_KEY</text>
+        <text class="d-sub" x="770" y="158">on the server only</text>
+        <rect class="d-store" x="756" y="190" width="178" height="96" rx="8"/>
+        <text class="d-title" x="770" y="214">Upload folder</text>
+        <text class="d-code" x="770" y="236">backend/data/uploads/</text>
+        <text class="d-sub" x="770" y="256">Original files, per style</text>
+        <text class="d-sub" x="770" y="274">(not in git)</text>
+        <rect class="d-store" x="756" y="306" width="178" height="188" rx="8"/>
+        <text class="d-title" x="770" y="330">Database</text>
+        <text class="d-sub" x="770" y="350">SQLite now, SQL Server later</text>
+        <text class="d-sub" x="770" y="374">Styles + product_data</text>
+        <text class="d-sub" x="770" y="392">Documents</text>
+        <text class="d-sub" x="770" y="410">Costings (price log)</text>
+        <text class="d-sub" x="770" y="428">Masters: yarn, process,</text>
+        <text class="d-sub" x="770" y="446">trims, CPM, shades,</text>
+        <text class="d-sub" x="770" y="464">currency, blocks</text>
+        <text class="d-sub" x="770" y="482">Users and customers</text>
+
+        <!-- arrows -->
+        <path class="d-arrow-key" d="M244 120 H306" marker-end="url(#ahk)"/>
+        <text class="d-label" x="250" y="112">/api</text>
+        <path class="d-arrow" d="M244 460 H275 V200 H306" marker-end="url(#ah)"/>
+        <path class="d-arrow" d="M244 265 H306" marker-end="url(#ah)"/>
+        <path class="d-arrow" d="M244 367 H275 V200" />
+        <path class="d-arrow-key" d="M486 126 H500 V93 H512" marker-end="url(#ahk)"/>
+        <path class="d-arrow-key" d="M603 130 V146" marker-end="url(#ahk)"/>
+        <path class="d-arrow-key" d="M694 183 H725 V111 H756" marker-end="url(#ahk)"/>
+        <text class="d-label" x="700" y="200">1 call</text>
+        <path class="d-arrow" d="M603 220 V236" marker-end="url(#ah)"/>
+        <path class="d-arrow" d="M694 93 H720 V238 H756" marker-end="url(#ah)"/>
+        <text class="d-label" x="716" y="252">read</text>
+        <path class="d-arrow" d="M486 336 H500 V290 H512" marker-end="url(#ah)"/>
+        <path class="d-arrow" d="M396 382 V398" marker-end="url(#ah)"/>
+        <path class="d-arrow" d="M694 446 H735 V400 H756" marker-end="url(#ah)"/>
+      </svg>
+    </div>
+    <p class="caption">Orange marks the extraction path. Only <code>extraction.py</code> calls outside the server; the browser never sees the API key.</p>
+  </section>
+
+  <section>
+    <h2>2. Extraction pipeline</h2>
+    <p class="prose">One read takes every tech pack, design and artwork file uploaded for the inquiry, converts them, asks the
+      model once, checks the answer against First Steps' lists, and returns a proposal for the user to review.</p>
+    <div class="figure" role="img" aria-label="Extraction pipeline in eight steps">
+      <svg viewBox="0 0 960 330" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="d-head-key"/></marker>
+        </defs>
+        <!-- row 1 -->
+        <g>
+          <rect class="d-box" x="10" y="20" width="210" height="120" rx="8"/>
+          <circle class="d-num" cx="30" cy="40" r="11"/><text class="d-num-t" x="30" y="44" text-anchor="middle">1</text>
+          <text class="d-title" x="48" y="45">Upload</text>
+          <text class="d-sub" x="24" y="72">Tech pack, design, artwork</text>
+          <text class="d-sub" x="24" y="92">on the inquiry (Documents</text>
+          <text class="d-sub" x="24" y="112">or "Upload and read")</text>
+        </g>
+        <g>
+          <rect class="d-key" x="250" y="20" width="210" height="120" rx="8"/>
+          <circle class="d-num" cx="270" cy="40" r="11"/><text class="d-num-t" x="270" y="44" text-anchor="middle">2</text>
+          <text class="d-title" x="288" y="45">Convert</text>
+          <text class="d-code" x="264" y="68">documents.py</text>
+          <text class="d-sub" x="264" y="90">PDF pages, images, sheet text,</text>
+          <text class="d-sub" x="264" y="108">slides, zips opened,</text>
+          <text class="d-sub" x="264" y="126">repeated files skipped</text>
+        </g>
+        <g>
+          <rect class="d-key" x="490" y="20" width="210" height="120" rx="8"/>
+          <circle class="d-num" cx="510" cy="40" r="11"/><text class="d-num-t" x="510" y="44" text-anchor="middle">3</text>
+          <text class="d-title" x="528" y="45">Fit one request</text>
+          <text class="d-sub" x="504" y="72">≤ 60 pages or pictures</text>
+          <text class="d-sub" x="504" y="92">≤ 24 MB · images ≤ 1568 px</text>
+          <text class="d-sub" x="504" y="112">Anything left out is listed</text>
+          <text class="d-sub" x="504" y="130">under "Files read"</text>
+        </g>
+        <g>
+          <rect class="d-ext" x="730" y="20" width="220" height="120" rx="8"/>
+          <circle class="d-num" cx="750" cy="40" r="11"/><text class="d-num-t" x="750" y="44" text-anchor="middle">4</text>
+          <text class="d-title" x="768" y="45">AI read</text>
+          <text class="d-code" x="744" y="68">claude-opus-5-5</text>
+          <text class="d-sub" x="744" y="90">System prompt with the</text>
+          <text class="d-sub" x="744" y="108">checklist choices; flat schema,</text>
+          <text class="d-sub" x="744" y="126">every field required</text>
+        </g>
+        <!-- row 2 (right to left) -->
+        <g>
+          <rect class="d-key" x="730" y="190" width="220" height="120" rx="8"/>
+          <circle class="d-num" cx="750" cy="210" r="11"/><text class="d-num-t" x="750" y="214" text-anchor="middle">5</text>
+          <text class="d-title" x="768" y="215">Validate</text>
+          <text class="d-sub" x="744" y="240">Text numbers to numbers</text>
+          <text class="d-sub" x="744" y="260">Choices not on the lists are</text>
+          <text class="d-sub" x="744" y="280">dropped and flagged</text>
+          <text class="d-sub" x="744" y="300">Inferences kept as "check"</text>
+        </g>
+        <g>
+          <rect class="d-key" x="490" y="190" width="210" height="120" rx="8"/>
+          <circle class="d-num" cx="510" cy="210" r="11"/><text class="d-num-t" x="510" y="214" text-anchor="middle">6</text>
+          <text class="d-title" x="528" y="215">Review</text>
+          <text class="d-sub" x="504" y="240">Package configuration,</text>
+          <text class="d-sub" x="504" y="260">fabric lines, garment forms,</text>
+          <text class="d-sub" x="504" y="280">Please check, Files read</text>
+        </g>
+        <g>
+          <rect class="d-box" x="250" y="190" width="210" height="120" rx="8"/>
+          <circle class="d-num" cx="270" cy="210" r="11"/><text class="d-num-t" x="270" y="214" text-anchor="middle">7</text>
+          <text class="d-title" x="288" y="215">Save and complete</text>
+          <text class="d-sub" x="264" y="240">User edits and saves</text>
+          <text class="d-sub" x="264" y="260">Missing fields prompted</text>
+          <text class="d-sub" x="264" y="280">(e.g. AOP colours, shade,</text>
+          <text class="d-sub" x="264" y="298">stitch count)</text>
+        </g>
+        <g>
+          <rect class="d-box" x="10" y="190" width="210" height="120" rx="8"/>
+          <circle class="d-num" cx="30" cy="210" r="11"/><text class="d-num-t" x="30" y="214" text-anchor="middle">8</text>
+          <text class="d-title" x="48" y="215">Match and cost</text>
+          <text class="d-sub" x="24" y="240">Closest 3 costed products</text>
+          <text class="d-sub" x="24" y="260">Use as base, reprice</text>
+          <text class="d-sub" x="24" y="280">Fabric lines → costing lines</text>
+          <text class="d-sub" x="24" y="298">Old vs new, approval</text>
+        </g>
+        <!-- arrows -->
+        <path class="d-arrow-key" d="M220 80 H248" marker-end="url(#ah2)"/>
+        <path class="d-arrow-key" d="M460 80 H488" marker-end="url(#ah2)"/>
+        <path class="d-arrow-key" d="M700 80 H728" marker-end="url(#ah2)"/>
+        <path class="d-arrow-key" d="M840 140 V188" marker-end="url(#ah2)"/>
+        <path class="d-arrow-key" d="M730 250 H702" marker-end="url(#ah2)"/>
+        <path class="d-arrow-key" d="M490 250 H462" marker-end="url(#ah2)"/>
+        <path class="d-arrow-key" d="M250 250 H222" marker-end="url(#ah2)"/>
+      </svg>
+    </div>
+    <p class="caption">Steps 1–6 happen in one click, about half a minute. Nothing reaches the database before step 7.</p>
+  </section>
+
+  <section>
+    <h2>3. How each format is read</h2>
+    <p class="prose">The Claude API reads PDFs, images and text within limits: about 32 MB per request, 100 PDF pages per document,
+      images up to 8000 px. <code>documents.py</code> converts every upload to fit.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th>Upload</th><th>Sent to the AI as</th><th>Example from the received set</th></tr></thead>
+        <tbody>
+          <tr><td>PDF ≤ 20 MB, ≤ 100 pages</td><td>The PDF itself (text layer and page images)</td><td>Blues quote PDFs, Primark tech packs</td></tr>
+          <tr><td>Larger PDF</td><td>Each page rendered to a 1568 px JPEG</td><td>George "Easter 3PK sleepsuits", 245 MB, 2 pages</td></tr>
+          <tr><td>Illustrator (.ai)</td><td>Opened as PDF, pages rendered to JPEG</td><td>Blues "Cars romper and socks", Dunnes AW27</td></tr>
+          <tr><td>PNG, JPG, WebP, GIF ≤ 4.5 MB</td><td>The image itself</td><td>Walmart CA, Next VI2789 buyer tech pack</td></tr>
+          <tr><td>TIFF, BMP, larger images</td><td>Resized JPEG, every TIFF frame</td><td>Next nightwear prints (40–175 MB)</td></tr>
+          <tr><td>Excel, CSV, text</td><td>Text, sheet by sheet, tab-separated</td><td>Carter's BB1 counter-cost line sheet</td></tr>
+          <tr><td>PowerPoint (.pptx)</td><td>Slide text and the pictures on each slide</td><td>Target "Cloud Island" CADs, 16 slides</td></tr>
+          <tr><td>Word (.docx)</td><td>Document text and its pictures</td><td>–</td></tr>
+          <tr><td>Zip</td><td>Each file inside, up to 2 levels deep; identical files once</td><td>H&amp;M quote templates with nested pattern zips</td></tr>
+          <tr><td>Pattern CAD (.dxf, .mdl, .rul)</td><td>Not read; listed as left out</td><td>H&amp;M data packages</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>4. What comes back</h2>
+    <p class="prose">The answer has the same shape as the product data the user saves, plus two lists for review.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th>Part</th><th>Contents</th></tr></thead>
+        <tbody>
+          <tr><td>Header</td><td>Customer, pack description, customer style no., season, country of origin</td></tr>
+          <tr><td>A. Pack</td><td>Pack type from the checklist list (Single Garment Pack … Nightwear Set)</td></tr>
+          <tr><td>Garments</td><td>One per garment as labelled (BS1…BS5): B. product category; C. composition, construction, GSM, yarn count, classification, shade; D. AOP or yarn-dyed details; E. finishes; F. neck, opening, features; G. embellishments with print and embroidery details; H. trims</td></tr>
+          <tr><td>Fabric lines</td><td>Every fabric line as printed: garment, part, fabric code, composition, construction, GSM, colour code and name, print reference and technique</td></tr>
+          <tr><td>Please check</td><td>Fields the model inferred rather than read, and any value it gave that is not a listed choice</td></tr>
+          <tr><td>Files read</td><td>What each file was sent as, and anything left out</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose">
+    <h2>5. Guard rails</h2>
+    <ul>
+      <li><b>Proposal, not a save.</b> The read fills the form; the user checks it and saves. Costing never starts from an unchecked read.</li>
+      <li><b>Lists are enforced.</b> Choice fields must match First Steps' checklist exactly. Anything else is cleared and named under Please check.</li>
+      <li><b>Blank beats guess.</b> The prompt tells the model to leave unstated fields empty, so the missing-information prompt asks the user.</li>
+      <li><b>Key stays on the server.</b> <code>ANTHROPIC_API_KEY</code> is read by the backend only, from the server's environment, never from the browser or git.</li>
+      <li><b>Clear errors.</b> Missing key, rate limits, unreadable files and an Illustrator file saved without PDF content each give the user a plain message.</li>
+      <li><b>Refusal fallback.</b> If the model declines a request on policy grounds, the API retries it on a fallback model.</li>
+    </ul>
+  </section>
+
+  <section class="prose">
+    <h2>6. Results so far</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th>Sample</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>Carter's 5PK BS (screenshot)</td><td>Header, 5 garments and all 8 fabric lines matched the document; neck, shade and CVC flagged as inferred. About 35 s.</td></tr>
+          <tr><td>Blues GE09S27123DL (.ai design)</td><td>2-piece romper and socks, Pantone colours, applique, embroidery, non-PVC print with size and position. Fabric and GSM blank: they are in the tech pack PDF, not the design. About 23 s.</td></tr>
+          <tr><td>Conversion only, 7 sample files</td><td>Illustrator, 245 MB PDF, 40 MB TIFF, Excel line sheet, 16-slide PowerPoint, H&amp;M nested zip: each converted in under 3 s.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose">
+    <h2>7. Open points</h2>
+    <ul>
+      <li><b>Accuracy against the 85% target</b> needs a scored test across customers from the received set (one or two styles each).</li>
+      <li><b>Product list gaps:</b> socks and other accessories fall to "Other" until First Steps extends the product category list.</li>
+      <li><b>Very long documents</b> beyond 60 pages are cut at 60; a two-pass read (find the relevant pages, then read them) would lift that.</li>
+      <li><b>Pattern files</b> (.dxf, .mdl) could later supply pattern area for consumption, an open question in the requirements.</li>
+      <li><b>Hosting:</b> the app runs locally today; a shared server with the key held as a secret is needed for First Steps users.</li>
+    </ul>
+  </section>
+
+  <footer>
+    Code: <span class="mono">backend/app/documents.py</span>, <span class="mono">backend/app/extraction.py</span>,
+    <span class="mono">backend/app/product_data.py</span>, <span class="mono">frontend/src/components/ProductDataForm.tsx</span>.
+    Repository: github.com/Revanth-Nannaveni/FirstSteps.
+  </footer>
+</div>

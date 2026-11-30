@@ -1,5 +1,9 @@
 """Reading product data from a tech pack. The Claude call is replaced by a canned answer shaped like the
 Carter's 5PK BS tech pack shown in the 27 Nov 2026 walkthrough."""
+import io
+
+from PIL import Image
+
 from app import extraction
 from app.product_data import FabricLine, Garment, ProductData
 
@@ -24,7 +28,14 @@ def _canned(content):
                                      print_reference="RBA-26-5904 R", print_technique="Pigment 2-way")]))
 
 
-def _upload(client, style_id, name="techpack.png", kind="techpack", data=b"\x89PNG\r\n\x1a\nfake"):
+def _png() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (40, 30), "white").save(out, "PNG")
+    return out.getvalue()
+
+
+def _upload(client, style_id, name="techpack.png", kind="techpack", data=None):
+    data = _png() if data is None else data
     return client.post(f"/api/styles/{style_id}/documents", data={"kind": kind},
                        files={"file": (name, data, "application/octet-stream")}).json()
 
@@ -44,6 +55,7 @@ def test_extract_reads_uploaded_tech_pack(client, monkeypatch):
     pd = data["product_data"]
     assert (pd["style_no"], pd["country_of_origin"], pd["pack_type"]) == ("1X528810", "India", "Multipack")
     assert pd["fabric_lines"][0]["fabric_code"] == "RI10451"
+    assert data["sources"] == ["techpack.png: image"]
     # Values outside First Steps' lists are dropped and reported, not kept.
     bs5 = pd["garments"][1]
     assert bs5["embellishments"] == ["Embroidery"]
@@ -57,9 +69,12 @@ def test_extract_needs_a_readable_document(client, monkeypatch):
     style = _hm_style(client)
     r = client.post(f"/api/styles/{style['id']}/extract", json={})
     assert r.status_code == 422 and "upload the tech pack" in r.json()["detail"]
-    doc = _upload(client, style["id"], name="techpack.xlsx")
+    doc = _upload(client, style["id"], name="techpack.dwg", data=b"CAD")
     r = client.post(f"/api/styles/{style['id']}/extract", json={"document_ids": [doc["id"]]})
-    assert r.status_code == 422 and "only images" in r.json()["detail"]
+    assert r.status_code == 422 and "can't be read" in r.json()["detail"]
+    doc = _upload(client, style["id"], name="broken.pdf", data=b"not a pdf")
+    r = client.post(f"/api/styles/{style['id']}/extract", json={"document_ids": [doc["id"]]})
+    assert r.status_code == 422 and "not a readable PDF" in r.json()["detail"]
 
 
 def test_extract_reports_missing_api_key(client, monkeypatch):
@@ -87,3 +102,37 @@ def test_flat_model_output_converts_numbers():
     g = result.product_data.garments[0]
     assert (g.gsm, g.aop_colours, g.embroidery_stitch_count) == (190.0, None, 4500)
     assert result.product_data.fabric_lines[0].gsm == 190.0
+
+
+def _xlsx() -> bytes:
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.append(["Style", "Fabric", "GSM"])
+    wb.active.append(["1X528810", "100% BCI Cotton 1x1 Rib", 190])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_other_formats_become_readable_content(tmp_path):
+    """Spreadsheets become text, TIFFs become JPEGs, and zips are opened and each file converted."""
+    from app import documents
+    tif = io.BytesIO()
+    Image.new("RGB", (3000, 2000), "white").save(tif, "TIFF")
+    zipped = io.BytesIO()
+    import zipfile
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.writestr("quote/line sheet.xlsx", _xlsx())
+        z.writestr("quote/notes.dwg", b"CAD")
+    files = {"1_sheet.xlsx": _xlsx(), "2_cad.tif": tif.getvalue(), "3_quote.zip": zipped.getvalue()}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    batch = documents.to_batch([tmp_path / n for n in files])
+    types = [b["type"] for b in batch.blocks]
+    assert types == ["text", "image", "text"]
+    assert "1X528810\t100% BCI Cotton 1x1 Rib\t190" in batch.blocks[0]["text"]
+    assert batch.blocks[1]["source"]["media_type"] == "image/jpeg"
+    assert batch.notes == ["sheet.xlsx: spreadsheet, 1 sheet(s) as text",
+                           "cad.tif: image resized to 1568 px",
+                           "quote.zip › quote/line sheet.xlsx: spreadsheet, 1 sheet(s) as text",
+                           "quote.zip › quote/notes.dwg: left out (file type not read)"]
