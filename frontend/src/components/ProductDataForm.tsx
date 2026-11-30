@@ -98,18 +98,17 @@ export default function ProductDataForm({ style, onSaved }: Props) {
         )}
       </section>
 
+      <PackageConfiguration data={data} highlight={!!read} onOpen={setOpen} />
+
       <section className="card">
-        <div className="row">
-          <h2 style={{ margin: 0 }}>A. Pack configuration</h2>
-          <span className="spacer" />
-          <label className="field" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>Pack type
+        <h2>Tech pack details</h2>
+        <div className="form-grid">
+          <label className="field">Pack type
             <select value={data.pack_type} onChange={(e) => setData({ ...data, pack_type: e.target.value })}>
               <option value="">Choose…</option>
               {opts.pack_type?.map((o) => <option key={o}>{o}</option>)}
             </select>
           </label>
-        </div>
-        <div className="form-grid" style={{ marginTop: 12 }}>
           <label className="field">Customer style no.<input value={data.style_no ?? ""} onChange={(e) => setData({ ...data, style_no: e.target.value })} /></label>
           <label className="field">Customer season<input value={data.customer_season ?? ""} onChange={(e) => setData({ ...data, customer_season: e.target.value })} /></label>
           <label className="field">Country of origin<input value={data.country_of_origin ?? ""} onChange={(e) => setData({ ...data, country_of_origin: e.target.value })} /></label>
@@ -161,6 +160,71 @@ export default function ProductDataForm({ style, onSaved }: Props) {
         <span className="muted small">Saving checks what is still missing and finds similar existing products.</span>
       </div>
     </div>
+  );
+}
+
+/**
+ * The package classification at a glance (checklist A–C): the pack type, then per garment its product category
+ * and fabric (composition, construction, GSM), with the fabric as the tech pack writes it ("as specified").
+ * Read-only: values are edited in the garment form.
+ */
+function PackageConfiguration({ data, highlight, onOpen }: {
+  data: ProductData; highlight: boolean; onOpen: (i: number) => void;
+}) {
+  /** A classification shown as text; a blank is marked so the gap stands out. */
+  const value = (v: string | number | null | undefined) =>
+    v === "" || v == null ? <span className="unset">Not stated</span> : <strong>{v}</strong>;
+  /** The tech pack's own fabric wording for a garment, from its fabric lines. */
+  const asSpecified = (name: string) => {
+    const seen = new Set<string>();
+    for (const l of data.fabric_lines ?? []) {
+      if (l.garment !== name) continue;
+      seen.add([l.composition, l.construction, l.gsm && `${l.gsm} GSM`].filter(Boolean).join(", "));
+    }
+    return [...seen].filter(Boolean).join("; ");
+  };
+
+  return (
+    <section className={`card package-config ${highlight ? "ai-read" : ""}`}>
+      <div className="row">
+        <h2 style={{ margin: 0 }}>Package configuration</h2>
+        <span className="spacer" />
+        {highlight && <span className="badge flag">Read by AI. Check before saving</span>}
+      </div>
+      <div className="small muted" style={{ marginTop: 4 }}>
+        A summary of the classification. Change any value in the garment's details below.
+      </div>
+
+      <h3 className="section">A. Pack type</h3>
+      <div>
+        {value(data.pack_type)}
+        <span className="muted"> · {data.garments.length} garment{data.garments.length === 1 ? "" : "s"} in the pack</span>
+      </div>
+
+      <h3 className="section">B. Product identification and C. Fabric specification</h3>
+      <div style={{ overflowX: "auto" }}>
+        <table>
+          <thead>
+            <tr>
+              <th>Garment</th><th>B. Product category</th><th>Fabric composition</th><th>Construction</th>
+              <th className="num">GSM</th><th>As specified in the tech pack</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.garments.map((g, i) => (
+              <tr key={i}>
+                <td><button className="link" onClick={() => onOpen(i)} title="Open this garment's details">{g.name || `Garment ${i + 1}`}</button></td>
+                <td>{value(g.product_category)}</td>
+                <td>{value(g.fabric_composition)}</td>
+                <td>{value(g.fabric_construction)}</td>
+                <td className="num">{value(g.gsm)}</td>
+                <td className="small muted">{asSpecified(g.name) || "–"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 

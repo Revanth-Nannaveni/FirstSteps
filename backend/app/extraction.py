@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from pathlib import Path
 
 import anthropic
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
-from .product_data import OPTIONS, ProductData
+from .product_data import OPTIONS, FabricLine, Garment, ProductData
 
 MODEL = os.environ.get("EXTRACTION_MODEL", "claude-opus-5-5")
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
@@ -31,6 +32,57 @@ class TechPackExtract(BaseModel):
     uncertain: list[str]  # fields filled by inference rather than read directly, as "BS4: fabric classification"
 
 
+# The schema sent to the model. Structured output rejects schemas with many optional or nullable fields
+# ("Schema is too complex"), so every field is required and numbers travel as text ("" when not stated).
+def _flat(model: type[BaseModel], skip: set[str] = set()) -> type[BaseModel]:
+    fields = {name: (list[str] if f.annotation == list[str] else str, ...)
+              for name, f in model.model_fields.items() if name not in skip}
+    return create_model(f"Read{model.__name__}", **fields)
+
+
+ReadGarment = _flat(Garment)
+ReadFabricLine = _flat(FabricLine, skip={"line_text"})
+ReadProductData = create_model(
+    "ReadProductData", pack_type=(str, ...), style_no=(str, ...), customer_season=(str, ...),
+    country_of_origin=(str, ...), garments=(list[ReadGarment], ...), fabric_lines=(list[ReadFabricLine], ...))
+
+
+class ModelOutput(BaseModel):
+    pack_description: str
+    customer: str
+    product_data: ReadProductData
+    uncertain: list[str]
+
+
+def _number(text: str) -> float | None:
+    found = re.search(r"-?\d+(?:\.\d+)?", text.replace(",", ""))
+    return float(found.group()) if found else None
+
+
+def _to_model(read: BaseModel, model: type[BaseModel]) -> BaseModel:
+    values = {}
+    for name, f in model.model_fields.items():
+        if not hasattr(read, name):
+            continue
+        value = getattr(read, name)
+        if f.annotation in (float | None, int | None):
+            number = _number(value)
+            value = None if number is None else (int(number) if f.annotation == int | None else number)
+        values[name] = value
+    return model(**values)
+
+
+def _to_extract(out: ModelOutput) -> TechPackExtract:
+    pd = out.product_data
+    return TechPackExtract(
+        pack_description=out.pack_description, customer=out.customer, uncertain=list(out.uncertain),
+        product_data=ProductData(
+            pack_type=pd.pack_type, style_no=pd.style_no, customer_season=pd.customer_season,
+            country_of_origin=pd.country_of_origin,
+            garments=[_to_model(g, Garment) for g in pd.garments],
+            fabric_lines=[_to_model(line, FabricLine) for line in pd.fabric_lines]))
+
+
 SYSTEM = """You read garment tech packs for First Steps Babywear's costing team and extract product data.
 
 Fill the schema from what the document shows. Rules:
@@ -46,6 +98,8 @@ Fill the schema from what the document shows. Rules:
   with its details when shown.
 - product_data.fabric_lines: every fabric line as printed, split into its parts.
 - product_data.style_no, customer_season and country_of_origin: as printed in the header (COO = country of origin).
+- Every field must be present. Use "" for any text or number the document does not state; write numbers as
+  digits only (e.g. "190" for GSM).
 - uncertain: list each field you filled by inference rather than reading it directly, as "<garment>: <field>".
 
 Choices:
@@ -75,14 +129,14 @@ def call_model(content: list[dict]) -> TechPackExtract:
             fallbacks="default",
             system=SYSTEM,
             messages=[{"role": "user", "content": content}],
-            output_format=TechPackExtract,
+            output_format=ModelOutput,
         )
     except anthropic.AuthenticationError:
         raise ExtractionError("the Claude API key is missing or invalid (set ANTHROPIC_API_KEY on the server)")
     except anthropic.RateLimitError:
         raise ExtractionError("the Claude API is busy; try again in a minute")
     except anthropic.APIStatusError as e:
-        raise ExtractionError(f"the Claude API returned an error ({e.status_code})")
+        raise ExtractionError(f"the Claude API returned an error ({e.status_code}: {e.message})")
     except anthropic.APIConnectionError:
         raise ExtractionError("could not reach the Claude API")
     except TypeError:  # the SDK found no credentials at all
@@ -91,7 +145,7 @@ def call_model(content: list[dict]) -> TechPackExtract:
         raise ExtractionError("the model declined to read this document")
     if response.stop_reason == "max_tokens" or response.parsed_output is None:
         raise ExtractionError("the document was too long to read in one go")
-    return response.parsed_output
+    return _to_extract(response.parsed_output)
 
 
 def extract(paths: list[Path]) -> TechPackExtract:

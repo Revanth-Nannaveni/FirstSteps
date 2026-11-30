@@ -70,3 +70,20 @@ def test_extract_reports_missing_api_key(client, monkeypatch):
     r = client.post(f"/api/styles/{style['id']}/extract", json={})
     assert r.status_code == 422
     assert "not configured" in r.json()["detail"] or "API key" in r.json()["detail"]
+
+
+def test_flat_model_output_converts_numbers():
+    """The model returns every field as text; numbers become numbers and blanks become None."""
+    garment = {name: "" for name in extraction.ReadGarment.model_fields}
+    garment.update(name="BS1", gsm="190 GSM", aop_colours="", embroidery_stitch_count="4,500",
+                   finishes=[], features=[], embellishments=[], trims=[])
+    line = {name: "" for name in extraction.ReadFabricLine.model_fields}
+    line.update(garment="BS1", gsm="190")
+    out = extraction.ModelOutput.model_validate({
+        "pack_description": "5PK BS", "customer": "Carter's", "uncertain": [],
+        "product_data": {"pack_type": "Multipack", "style_no": "1X528810", "customer_season": "SU27",
+                         "country_of_origin": "India", "garments": [garment], "fabric_lines": [line]}})
+    result = extraction._to_extract(out)
+    g = result.product_data.garments[0]
+    assert (g.gsm, g.aop_colours, g.embroidery_stitch_count) == (190.0, None, 4500)
+    assert result.product_data.fabric_lines[0].gsm == 190.0
