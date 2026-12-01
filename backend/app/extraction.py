@@ -17,6 +17,7 @@ from . import documents
 from .product_data import OPTIONS, FabricLine, Garment, ProductData
 
 MODEL = os.environ.get("EXTRACTION_MODEL", "claude-opus-5-5")
+MAX_AOP_COLOURS = 10  # the most print colours an AOP can have (checklist D.6)
 
 
 class ExtractionError(RuntimeError):
@@ -93,11 +94,25 @@ Fill the schema from what the document shows. Rules:
   document does not say. Never invent a value. A blank field is better than a guess: blanks are asked of the user.
 - fabric_composition: map to the closest listed value (e.g. "100% BCI Cotton" -> "100% Cotton"); keep the exact
   wording in the fabric line's composition.
-- fabric_classification: an all-over print on a base colour is "AOP (All Over Print)"; a heather is "Melange";
-  a plain colour with no print reference is "Solid Dyed".
-- shade: only when the document states the depth or the colour makes it unambiguous; otherwise "".
-- Embellishments: a placement print or embroidery on the garment (e.g. "3D EMBROIDERY EAR") goes in embellishments,
-  with its details when shown.
+- fabric_classification (is the fabric plain or patterned?): decide for every garment from the artwork, swatches
+  and fabric lines. A plain colour with no print reference is "Solid Dyed"; a heather is "Melange"; a print
+  repeated over the whole garment is "AOP (All Over Print)"; a print placed to the garment panel shape is
+  "Engineered Print"; woven-in stripes or checks are "Yarn Dyed Stripe" / "Yarn Dyed Check"; a print on rib
+  fabric is "Printed Rib".
+- shade (Solid Dyed garments; dyeing cost varies by shade depth): if the document does not state the depth,
+  judge it from the colour name, Pantone / colour code or swatch: white or optic white -> "White (Bleached)";
+  undyed / natural / for later dyeing -> "RFD (Ready for Dyeing)"; pastels and pale tints -> "Light Shade";
+  mid tones -> "Medium Shade"; navy, black, bottle green, burgundy and similar -> "Dark Shade" or
+  "Extra Dark Shade". List a judged shade in uncertain.
+- AOP garments: aop_colours = number of distinct print colours, not counting the ground (count them in the
+  artwork when not stated; at most 10); aop_repeat_size = the repeat as stated or measured (e.g. "20 x 25 cm");
+  aop_coverage_pct = share of the fabric covered by print, estimated from the artwork; aop_ground_colour = the
+  base colour; aop_technique = as stated (pigment, reactive, discharge, khadi, blotch, digital), else "".
+  List estimated values in uncertain.
+- Embellishments (does the garment carry embroidery or a placement print?): look at the artwork as well as
+  the text. A print placed on the garment is "Placement Print"; any stitched motif (including 3D, applique or
+  "EMB" callouts, e.g. "3D EMBROIDERY EAR") is "Embroidery" (or "Applique"); fill print and embroidery
+  details (technique, size, colours, position, embroidery_type, stitch count) when shown.
 - product_data.fabric_lines: every fabric line as printed, split into its parts.
 - product_data.style_no, customer_season and country_of_origin: as printed in the header (COO = country of origin).
 - Every field must be present. Use "" for any text or number the document does not state; write numbers as
@@ -160,6 +175,9 @@ def extract(paths: list[Path]) -> TechPackExtract:
                 setattr(garment, key, "")
             elif isinstance(current, list):
                 setattr(garment, key, [v for v in current if v in values])
+        if garment.aop_colours is not None and garment.aop_colours > MAX_AOP_COLOURS:
+            result.uncertain.append(f"{garment.name}: AOP colours {garment.aop_colours} is over the "
+                                    f"{MAX_AOP_COLOURS}-colour maximum")
     if result.product_data.pack_type and result.product_data.pack_type not in OPTIONS["pack_type"]:
         result.uncertain.append(f"pack type '{result.product_data.pack_type}' is not a listed choice")
         result.product_data.pack_type = ""

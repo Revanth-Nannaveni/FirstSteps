@@ -14,7 +14,7 @@ def _canned(content):
     _canned.content = content
     bs1 = Garment(name="BS1", product_category="Bodysuit", fabric_composition="100% Cotton",
                   fabric_construction="1x1 Rib", gsm=190, fabric_classification="AOP (All Over Print)",
-                  aop_technique="Pigment Print", aop_ground_colour="Classic Ivory")
+                  aop_technique="Pigment Print", aop_ground_colour="Classic Ivory", aop_colours=12)
     bs5 = Garment(name="BS5", product_category="Bodysuit", fabric_composition="100% Cotton",
                   fabric_construction="1x1 Rib", gsm=190, fabric_classification="Solid Dyed",
                   embellishments=["Embroidery", "Sparkles"], embroidery_type="3D Embroidery")
@@ -61,6 +61,9 @@ def test_extract_reads_uploaded_tech_pack(client, monkeypatch):
     assert bs5["embellishments"] == ["Embroidery"]
     assert bs5["embroidery_type"] == ""
     assert "BS5: embroidery_type '3D Embroidery' is not a listed choice" in data["uncertain"]
+    # More AOP colours than the 10-colour maximum are kept but flagged.
+    assert pd["garments"][0]["aop_colours"] == 12
+    assert "BS1: AOP colours 12 is over the 10-colour maximum" in data["uncertain"]
     assert client.get(f"/api/styles/{style['id']}").json()["product_data"] is None  # nothing saved
 
 

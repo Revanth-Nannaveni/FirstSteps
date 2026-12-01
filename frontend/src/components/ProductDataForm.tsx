@@ -192,6 +192,7 @@ function PackageConfiguration({ data, highlight, onOpen }: {
     }
     return [...seen].filter(Boolean).join("; ");
   };
+  const aop = data.garments.map((g, i) => ({ g, i })).filter(({ g }) => g.fabric_classification === AOP || g.fabric_classification === "Printed Rib");
 
   return (
     <section className={`card package-config ${highlight ? "ai-read" : ""}`}>
@@ -210,7 +211,7 @@ function PackageConfiguration({ data, highlight, onOpen }: {
         <span className="muted"> · {data.garments.length} garment{data.garments.length === 1 ? "" : "s"} in the pack</span>
       </div>
 
-      <h3 className="section">B. Product identification and C. Fabric specification</h3>
+      <h3 className="section">B. Product identification and C. Fabric analysis</h3>
       <div style={{ overflowX: "auto" }}>
         <table>
           <thead>
@@ -233,8 +234,80 @@ function PackageConfiguration({ data, highlight, onOpen }: {
           </tbody>
         </table>
       </div>
+
+      <h3 className="section">Design: plain, pattern or embroidery</h3>
+      <div style={{ overflowX: "auto" }}>
+        <table>
+          <thead>
+            <tr>
+              <th>Garment</th><th>Design</th><th>Fabric classification</th><th>Shade</th><th>Embellishments</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.garments.map((g, i) => (
+              <tr key={i}>
+                <td><button className="link" onClick={() => onOpen(i)}>{g.name || `Garment ${i + 1}`}</button></td>
+                <td>{value(design(g))}</td>
+                <td>{value(g.fabric_classification)}</td>
+                <td>{g.fabric_classification === "Solid Dyed" || g.shade ? value(g.shade) : <span className="muted">–</span>}</td>
+                <td>{g.embellishments.length ? <strong>{embellishmentText(g)}</strong> : <span className="muted">None</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {aop.length > 0 && (
+        <>
+          <h3 className="section">D. AOP analysis (all-over prints and printed rib)</h3>
+          <div style={{ overflowX: "auto" }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Garment</th><th className="num">Print colours (max 10)</th><th>Repeat size</th>
+                  <th className="num">Coverage %</th><th>Ground colour</th><th>Technique</th>
+                </tr>
+              </thead>
+              <tbody>
+                {aop.map(({ g, i }) => (
+                  <tr key={i}>
+                    <td><button className="link" onClick={() => onOpen(i)}>{g.name || `Garment ${i + 1}`}</button></td>
+                    <td className="num">
+                      {value(g.aop_colours)}
+                      {g.aop_colours != null && g.aop_colours > 10 && <span className="unset"> over 10</span>}
+                    </td>
+                    <td>{value(g.aop_repeat_size)}</td>
+                    <td className="num">{value(g.aop_coverage_pct)}</td>
+                    <td>{value(g.aop_ground_colour)}</td>
+                    <td>{value(g.aop_technique)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </section>
   );
+}
+
+const PATTERNED = [AOP, "Engineered Print", "Yarn Dyed Stripe", "Yarn Dyed Check", "Space Dyed", "Printed Rib"];
+
+/** Plain or pattern (from the fabric classification), plus a placement print or embroidery on top. */
+function design(g: Garment): string {
+  const parts: string[] = [];
+  if (PATTERNED.includes(g.fabric_classification)) parts.push("Pattern");
+  else if (g.fabric_classification) parts.push("Plain");
+  if (g.embellishments.includes("Placement Print")) parts.push("Placement print");
+  if (g.embellishments.some((e) => e === "Embroidery" || e === "Applique")) parts.push("Embroidery");
+  return parts.join(" + ");
+}
+
+/** Embellishments with the detail that drives cost: embroidery type, print technique. */
+function embellishmentText(g: Garment): string {
+  return g.embellishments.map((e) =>
+    (e === "Embroidery" || e === "Applique") && g.embroidery_type ? `${e} (${g.embroidery_type})`
+      : e === "Placement Print" && g.print_technique ? `${e} (${g.print_technique})` : e).join(", ");
 }
 
 function GarmentForm({ garment: g, opts, onChange, onRemove }: {
