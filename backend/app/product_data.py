@@ -329,11 +329,25 @@ class Garment(BaseModel):
     # Quantities, sizes and specs of badges, buttons, tapes, elastics, labels...
     components: list[Component] = []
     notes: str = ""  # anything else the tech pack says that affects cost
+    # The garment's picture in the tech pack: the AI names the page ("Picture 3") and the area it is drawn in;
+    # the server records which uploaded file and page that is, so the picture can be cut out and shown.
+    picture: str = ""  # as the AI refers to it, e.g. "Picture 3"
+    picture_box: str = ""  # x0,y0,x1,y1 in thousandths of the page, e.g. "60,120,480,610"
+    picture_caption: str = ""  # e.g. "Top 1 cream waffle top, front view"
+    picture_source: str = ""  # stored file name of the upload, e.g. "6_GULLI GIFT SET.pdf"
+    picture_member: str = ""  # path inside that zip, when the page came from a zip
+    picture_page: int | None = None  # page or frame, from 0
 
     @field_validator("gsm", mode="before")
     @classmethod
     def _gsm(cls, v):
         return gsm_text(v)
+
+    @field_validator("fabric_composition")
+    @classmethod
+    def _composition(cls, v: str) -> str:
+        """Several fabrics are kept as "Body: ...; Rib: ..."; drop empty entries left by editing."""
+        return "; ".join(part.strip() for part in v.split(";") if part.strip())
 
 
 class FabricLine(BaseModel):

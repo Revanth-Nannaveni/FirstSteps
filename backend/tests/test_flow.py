@@ -46,7 +46,7 @@ def test_style_reports_missing_product_data(client):
     updated = client.patch(f"/api/styles/{style['id']}", json={"product_data": {
         "pack_type": "3pk Bodysuit", "garments": [BODYSUIT | {"shade": ""}]}}).json()
     assert updated["missing"] == ["BS1: shade"]
-    assert updated["product_data"]["garments"][0]["gsm"] == 190
+    assert updated["product_data"]["garments"][0]["gsm"] == "190"  # GSM is kept as text, so ranges survive
 
 
 def test_similar_products_show_existing_cost(client):

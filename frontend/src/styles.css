@@ -209,7 +209,22 @@ label.button-like:hover { background: #f0f2f5; }
 /* Product data: values kept as the tech pack writes them, sets and component lines */
 .chip.custom { border-style: dashed; }
 .chip-add input { width: 130px; padding: 3px 8px; border-radius: 14px; font-size: 12px; }
-input.as-written { border-style: dashed; }
+input.as-written, textarea.as-written { border-style: dashed; }
 .pack-sets { margin: 8px 0 0; padding-left: 18px; }
 .pack-sets li { margin: 2px 0; }
 table.components input, table.components select { width: 100%; min-width: 80px; }
+/* Garment form header: the garment's picture from the tech pack beside its identity fields. */
+.garment-head { display: flex; gap: 16px; align-items: flex-start; margin-top: 10px; }
+.garment-head > .form-grid { flex: 1; min-width: 0; }
+.garment-picture { margin: 0; width: 180px; flex: none; }
+.garment-picture img { display: block; width: 100%; max-height: 240px; object-fit: contain;
+  background: var(--bg); border-radius: 6px; cursor: zoom-in; }
+.garment-picture .placeholder { display: grid; place-items: center; height: 140px; padding: 8px; text-align: center;
+  background: var(--bg); border-radius: 6px; }
+.garment-picture figcaption { margin-top: 6px; line-height: 1.35; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .garment-head { flex-direction: column; } .garment-picture { width: 100%; } }
+
+/* Composition lists every fabric of the garment, one per line: give it the width of two fields. */
+.field.composition { grid-column: span 2; }
+.field.composition textarea { resize: vertical; min-height: 0; line-height: 1.4; font: inherit; }
+@media (max-width: 640px) { .field.composition { grid-column: auto; } }

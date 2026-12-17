@@ -1,13 +1,16 @@
 import os
 import re
+import zipfile
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
+import pypdfium2 as pdfium
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import export, extraction, models, schemas, services
+from .. import documents, export, extraction, models, schemas, services
 from ..auth import current_user, require_customer
 from ..db import BACKEND_DIR, get_db
 
@@ -157,6 +160,30 @@ async def upload_document(style_id: int, file: UploadFile, kind: str = Form("des
     doc.stored_path = str(target)
     db.commit()
     return doc
+
+
+@lru_cache(maxsize=64)
+def _picture(path: str, modified: float, member: str, page: int, box: str) -> bytes:
+    """Cut-outs are cached: a page of a large TIFF or PDF takes seconds to render (modified time keys a re-upload)."""
+    return documents.picture(Path(path), member, page, box)
+
+
+@router.get("/{style_id}/garment-picture")
+def garment_picture(style_id: int, source: str, page: int = 0, member: str = "", box: str = "",
+                    db: Session = Depends(get_db), user: models.User = Depends(current_user)):
+    """A garment's picture: the area `box` of one page of one of this style's uploaded files (or of a file in it,
+    when it is a zip), as the tech pack reading recorded it."""
+    _style(db, style_id, user)
+    docs = db.scalars(select(models.StyleDocument).filter_by(style_id=style_id)).all()
+    doc = next((d for d in docs if Path(d.stored_path).name == source), None)
+    if doc is None or not Path(doc.stored_path).is_file():
+        raise HTTPException(404, "the file this picture came from is no longer uploaded")
+    try:
+        path = Path(doc.stored_path)
+        data = _picture(str(path), path.stat().st_mtime, member, page, box)
+    except (OSError, KeyError, IndexError, ValueError, EOFError, zipfile.BadZipFile, pdfium.PdfiumError):
+        raise HTTPException(422, "the picture could not be cut from that page")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 # --- Costing ----------------------------------------------------------------

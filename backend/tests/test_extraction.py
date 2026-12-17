@@ -17,7 +17,7 @@ def _canned(content):
                   aop_technique="Pigment Print", aop_ground_colour="Classic Ivory", aop_colours=12)
     bs5 = Garment(name="BS5", product_category="Bodysuit", fabric_composition="100% Cotton",
                   fabric_construction="1x1 Rib", gsm=190, fabric_classification="Solid Dyed",
-                  embellishments=["Embroidery", "Sparkles"], embroidery_type="3D Embroidery")
+                  shade="Mid Shade", embellishments=["Embroidery", "Sparkles"], embroidery_type="3D Embroidery")
     return extraction.TechPackExtract(
         pack_description="5PK BS", customer="Carter's", uncertain=["BS1: fabric classification"],
         product_data=ProductData(
@@ -50,17 +50,19 @@ def test_extract_reads_uploaded_tech_pack(client, monkeypatch):
     data = r.json()
     # Only the tech pack is sent (measurement specs are not product data), as a base64 image.
     blocks = _canned.content
-    assert [b["type"] for b in blocks] == ["image", "text"]
-    assert blocks[0]["source"]["media_type"] == "image/png"
+    assert [b["type"] for b in blocks] == ["text", "image", "text"]  # each picture is labelled "[Picture N: ...]"
+    assert blocks[1]["source"]["media_type"] == "image/png"
     pd = data["product_data"]
     assert (pd["style_no"], pd["country_of_origin"], pd["pack_type"]) == ("1X528810", "India", "Multipack")
     assert pd["fabric_lines"][0]["fabric_code"] == "RI10451"
     assert data["sources"] == ["techpack.png: image"]
-    # Values outside First Steps' lists are dropped and reported, not kept.
+    # A field that selects rates (shade) must be a listed value: anything else is cleared and asked for.
     bs5 = pd["garments"][1]
-    assert bs5["embellishments"] == ["Embroidery"]
-    assert bs5["embroidery_type"] == ""
-    assert "BS5: embroidery_type '3D Embroidery' is not a listed choice" in data["uncertain"]
+    assert bs5["shade"] == ""
+    assert "BS5: shade 'Mid Shade' is not a listed choice" in data["uncertain"]
+    # Other fields keep the tech pack's own wording.
+    assert bs5["embellishments"] == ["Embroidery", "Sparkles"]
+    assert bs5["embroidery_type"] == "3D Embroidery"
     # More AOP colours than the 10-colour maximum are kept but flagged.
     assert pd["garments"][0]["aop_colours"] == 12
     assert "BS1: AOP colours 12 is over the 10-colour maximum" in data["uncertain"]
@@ -91,20 +93,23 @@ def test_extract_reports_missing_api_key(client, monkeypatch):
 
 
 def test_flat_model_output_converts_numbers():
-    """The model returns every field as text; numbers become numbers and blanks become None."""
+    """The model returns every field as text; counts become numbers, blanks become None, GSM stays text."""
     garment = {name: "" for name in extraction.ReadGarment.model_fields}
     garment.update(name="BS1", gsm="190 GSM", aop_colours="", embroidery_stitch_count="4,500",
-                   finishes=[], features=[], embellishments=[], trims=[])
+                   finishes=[], features=[], embellishments=[], trims=[],
+                   components=[{"kind": "Trim", "item": "Buttons", "quantity": 2, "size": "15 mm"}])
     line = {name: "" for name in extraction.ReadFabricLine.model_fields}
-    line.update(garment="BS1", gsm="190")
+    line.update(garment="BS1", gsm="280-300GSM")
     out = extraction.ModelOutput.model_validate({
         "pack_description": "5PK BS", "customer": "Carter's", "uncertain": [],
         "product_data": {"pack_type": "Multipack", "style_no": "1X528810", "customer_season": "SU27",
                          "country_of_origin": "India", "garments": [garment], "fabric_lines": [line]}})
     result = extraction._to_extract(out)
     g = result.product_data.garments[0]
-    assert (g.gsm, g.aop_colours, g.embroidery_stitch_count) == (190.0, None, 4500)
-    assert result.product_data.fabric_lines[0].gsm == 190.0
+    assert (g.gsm, g.aop_colours, g.embroidery_stitch_count) == ("190", None, 4500)
+    assert result.product_data.fabric_lines[0].gsm == "280-300"  # a range stays a range
+    assert g.components[0].model_dump() == {"kind": "Trim", "item": "Buttons", "quantity": "2", "size": "15 mm",
+                                            "specification": ""}
 
 
 def _xlsx() -> bytes:
@@ -132,10 +137,82 @@ def test_other_formats_become_readable_content(tmp_path):
         (tmp_path / name).write_bytes(data)
     batch = documents.to_batch([tmp_path / n for n in files])
     types = [b["type"] for b in batch.blocks]
-    assert types == ["text", "image", "text"]
+    assert types == ["text", "text", "image", "text"]
     assert "1X528810\t100% BCI Cotton 1x1 Rib\t190" in batch.blocks[0]["text"]
-    assert batch.blocks[1]["source"]["media_type"] == "image/jpeg"
+    assert batch.blocks[1]["text"] == "[Picture 1: cad.tif, page 1]"
+    assert batch.blocks[2]["source"]["media_type"] == "image/jpeg"
     assert batch.notes == ["sheet.xlsx: spreadsheet, 1 sheet(s) as text",
                            "cad.tif: image resized to 1568 px",
                            "quote.zip › quote/line sheet.xlsx: spreadsheet, 1 sheet(s) as text",
                            "quote.zip › quote/notes.dwg: left out (file type not read)"]
+
+
+def test_pages_are_numbered_and_garment_pictures_cut_out(client, monkeypatch):
+    """Every page the AI sees is labelled "Picture N"; the garment's picture reference becomes its file and page,
+    and the server cuts the boxed area out of that page."""
+    def answer(content):
+        labels = [b["text"] for b in content if b["type"] == "text" and b["text"].startswith("[Picture")]
+        assert labels == ["[Picture 1: techpack.png, page 1]"]
+        result = _canned(content)
+        result.product_data.garments[0].picture = "Picture 1"
+        result.product_data.garments[0].picture_box = "0,0,500,1000"
+        result.product_data.garments[1].picture = "Picture 7"  # no such picture: cleared
+        return result
+    monkeypatch.setattr(extraction, "call_model", answer)
+    style = _hm_style(client)
+    page = io.BytesIO()
+    Image.new("RGB", (400, 300), "white").save(page, "PNG")
+    _upload(client, style["id"], data=page.getvalue())
+    data = client.post(f"/api/styles/{style['id']}/extract", json={}).json()
+    bs1, bs5 = data["product_data"]["garments"]
+    assert (bs1["picture"], bs1["picture_page"], bs1["picture_member"]) == ("Picture 1", 0, "")
+    assert bs1["picture_source"].endswith("_techpack.png")
+    assert bs1["picture_caption"] == "techpack.png, page 1"  # the page label when the AI gave no caption
+    assert (bs5["picture"], bs5["picture_source"]) == ("", "")
+    r = client.get(f"/api/styles/{style['id']}/garment-picture",
+                   params={"source": bs1["picture_source"], "page": 0, "box": bs1["picture_box"]})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    with Image.open(io.BytesIO(r.content)) as img:
+        assert img.size == (208, 300)  # the left half, widened by 4% of its width
+    r = client.get(f"/api/styles/{style['id']}/garment-picture", params={"source": "99_other.png"})
+    assert r.status_code == 404
+
+
+def test_pictures_inside_zips_and_pdf_pages_can_be_cut_out(tmp_path):
+    from app import documents
+    pdf_path = tmp_path / "pack.pdf"
+    Image.new("RGB", (200, 100), "white").save(pdf_path, "PDF")
+    zipped = tmp_path / "2_cads.zip"
+    import zipfile
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.write(pdf_path, "cads/pack.pdf")
+    batch = documents.to_batch([tmp_path / "pack.pdf", zipped])
+    assert [(v["file"], v["member"], v["page"]) for v in batch.views] == [(0, "", 0), (1, "cads/pack.pdf", 0)]
+    other = tmp_path / "3_other.zip"
+    with zipfile.ZipFile(other, "w") as z:
+        z.writestr("cad.png", _png())
+    batch = documents.to_batch([other])
+    assert batch.views == [{"file": 0, "member": "cad.png", "page": 0, "label": "other.zip › cad.png, page 1"}]
+    with Image.open(io.BytesIO(documents.picture(zipped, "cads/pack.pdf", 0, "500,0,1000,1000"))) as img:
+        assert img.size[0] < img.size[1] * 1.2  # the right half of a 2:1 page, not the whole page
+    with Image.open(io.BytesIO(documents.picture(zipped, "cads/pack.pdf", 0, "not a box"))) as img:
+        assert img.size[0] == 2 * img.size[1]  # no usable box: the whole page
+
+
+def test_garment_of_several_fabrics_lists_every_composition():
+    """A garment made of more than one fabric shows each fabric by part, main body first; one fabric is unchanged."""
+    from app.product_data import FabricLine as Line
+    pd = ProductData(
+        garments=[Garment(name="TOP 1", fabric_composition="97% BCI Cotton / 3% Elastane"),
+                  Garment(name="BS1", fabric_composition="100% Cotton")],
+        fabric_lines=[Line(garment="TOP 1", part="Rib cuffs", composition="100% Cotton"),
+                      Line(garment="TOP 1", part="Body", composition="97% BCI Cotton / 3% Elastane"),
+                      Line(garment="TOP 1", part="Neck binding", composition="100%  cotton"),
+                      Line(garment="BS1", part="Body", composition="100% BCI Cotton")])
+    extraction.all_compositions(pd)
+    assert pd.garments[0].fabric_composition == \
+        "Body: 97% BCI Cotton / 3% Elastane; Rib cuffs, Neck binding: 100% Cotton"
+    assert pd.garments[1].fabric_composition == "100% Cotton"
+    # Editing in the form can leave empty entries; they are dropped on save.
+    assert Garment(fabric_composition="Body: 100% Cotton; ; Rib: 95% Cotton / 5% Elastane; ").fabric_composition == \
+        "Body: 100% Cotton; Rib: 95% Cotton / 5% Elastane"

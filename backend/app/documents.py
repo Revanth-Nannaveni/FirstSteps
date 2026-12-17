@@ -50,23 +50,45 @@ class Batch:
     images: int = 0
     payload: int = 0
     seen: set[str] = field(default_factory=set)  # content hashes, so a file repeated inside zips is read once
+    # Every page or picture the AI sees, numbered from 1 ("Picture 3"), so it can say where a garment is drawn.
+    views: list[dict] = field(default_factory=list)
+    # Where the file being converted came from: (index in the uploaded files, path inside a zip); None when it
+    # cannot be opened again for a picture (a zip inside a zip).
+    origin: tuple[int, str] | None = None
+
+    def _view(self, name: str, page: int) -> str:
+        """Record a page or picture as the next numbered view and return the label shown to the AI before it."""
+        if self.origin is None:
+            return ""
+        self.views.append({"file": self.origin[0], "member": self.origin[1], "page": page,
+                           "label": f"{name}, page {page + 1}"})
+        return f"[Picture {len(self.views)}: {name}, page {page + 1}]"
 
     def room_for(self, size: int, images: int = 1) -> bool:
         return self.images + images <= MAX_IMAGES and self.payload + size <= MAX_PAYLOAD
 
-    def add_image(self, data: bytes, media_type: str) -> bool:
+    def add_image(self, data: bytes, media_type: str, name: str = "", page: int = 0) -> bool:
+        """Add an image; with a name it is a page or picture of that file, numbered so the AI can refer to it."""
         b64 = base64.standard_b64encode(data).decode()
         if not self.room_for(len(b64)):
             return False
+        if name and (label := self._view(name, page)):
+            self.blocks.append({"type": "text", "text": label})
         self.blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64}})
         self.images += 1
         self.payload += len(b64)
         return True
 
-    def add_pdf(self, data: bytes, pages: int) -> bool:
+    def add_pdf(self, data: bytes, pages: int, name: str = "") -> bool:
         b64 = base64.standard_b64encode(data).decode()
         if not self.room_for(len(b64), pages):
             return False
+        if name and self.origin is not None:
+            first = len(self.views) + 1
+            for page in range(pages):
+                self._view(name, page)
+            self.blocks.append({"type": "text", "text": f"[Pictures {first} to {first + pages - 1}: pages 1 to {pages} "
+                                                        f"of {name}, in order]"})
         self.blocks.append({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64}})
         self.images += pages
         self.payload += len(b64)
@@ -95,14 +117,14 @@ def _image(name: str, data: bytes, batch: Batch) -> None:
     suffix = Path(name).suffix.lower()
     with Image.open(io.BytesIO(data)) as img:
         if suffix in IMAGE_TYPES and len(data) <= DIRECT_IMAGE_BYTES and max(img.size) <= 8000 and not getattr(img, "n_frames", 1) > 1:
-            sent = batch.add_image(data, IMAGE_TYPES[suffix])
+            sent = batch.add_image(data, IMAGE_TYPES[suffix], name)
             batch.notes.append(f"{name}: image" if sent else f"{name}: left out (request full)")
             return
         frames = getattr(img, "n_frames", 1)
         sent = 0
         for i in range(frames):
             img.seek(i)
-            if not batch.add_image(_jpeg(img.copy()), "image/jpeg"):
+            if not batch.add_image(_jpeg(img.copy()), "image/jpeg", name, i):
                 break
             sent += 1
     batch.notes.append(f"{name}: {'image' if frames == 1 else f'{sent} of {frames} frames'} resized to {LONG_EDGE} px"
@@ -121,7 +143,7 @@ def _pdf(name: str, source: Path | bytes, size: int, batch: Batch) -> None:
         pages = len(pdf)
         if name.lower().endswith(".pdf") and size <= DIRECT_PDF_BYTES and pages <= DIRECT_PDF_PAGES:
             data = source.read_bytes() if isinstance(source, Path) else source
-            if batch.add_pdf(data, pages):
+            if batch.add_pdf(data, pages, name):
                 batch.notes.append(f"{name}: PDF, {pages} page(s)")
                 return
         sent = 0
@@ -130,7 +152,7 @@ def _pdf(name: str, source: Path | bytes, size: int, batch: Batch) -> None:
             width, height = page.get_size()
             scale = min(LONG_EDGE / max(width, height), 4.0)
             bitmap = page.render(scale=scale)
-            ok = batch.add_image(_jpeg(bitmap.to_pil()), "image/jpeg")
+            ok = batch.add_image(_jpeg(bitmap.to_pil()), "image/jpeg", name, i)
             bitmap.close()
             page.close()
             if not ok:
@@ -219,8 +241,11 @@ def _zip(name: str, data: bytes, batch: Batch, depth: int) -> None:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         members = [m for m in z.infolist() if not m.is_dir() and "__MACOSX" not in m.filename
                    and not Path(m.filename).name.startswith(("~$", "."))]
+        outer = batch.origin
         for m in members:
             inner = f"{name} › {m.filename}"
+            # Pictures can be cropped again from a file in a zip, not from a zip inside a zip.
+            batch.origin = (outer[0], m.filename) if outer is not None and depth == 0 else None
             if Path(m.filename).suffix.lower() not in SUPPORTED:
                 batch.notes.append(f"{inner}: left out (file type not read)")
                 continue
@@ -236,6 +261,7 @@ def _zip(name: str, data: bytes, batch: Batch, depth: int) -> None:
                 add_file(inner, data, batch, depth + 1)
             except DocumentError as e:
                 batch.notes.append(str(e))
+        batch.origin = outer
 
 
 def add_file(name: str, source: Path | bytes, batch: Batch, depth: int = 0) -> None:
@@ -273,8 +299,61 @@ def display_name(path: Path) -> str:
 
 def to_batch(paths: list[Path]) -> Batch:
     batch = Batch()
-    for path in paths:
+    for i, path in enumerate(paths):
+        batch.origin = (i, "")
         add_file(display_name(path), path, batch)
     if not batch.blocks:
         raise DocumentError("nothing in the uploaded files could be read")
     return batch
+
+
+PICTURE_EDGE = 1400  # long edge of a garment picture cut from a page
+
+
+def _box(box: str, width: int, height: int) -> tuple[int, int, int, int] | None:
+    """A "x0,y0,x1,y1" box in thousandths of the page, widened a little, as pixels; None when unusable."""
+    try:
+        x0, y0, x1, y1 = (float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", box)[:4])
+    except ValueError:
+        return None
+    if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
+        return None
+    pad_x, pad_y = (x1 - x0) * 0.04, (y1 - y0) * 0.04
+    return (int(max(0, x0 - pad_x) * width / 1000), int(max(0, y0 - pad_y) * height / 1000),
+            int(min(1000, x1 + pad_x) * width / 1000), int(min(1000, y1 + pad_y) * height / 1000))
+
+
+def picture(path: Path, member: str, page: int, box: str) -> bytes:
+    """A garment's picture as JPEG: the boxed area of one page or frame of an uploaded file (or of a file inside an
+    uploaded zip), or the whole page when there is no usable box."""
+    name = member or display_name(path)
+    if member:
+        with zipfile.ZipFile(path) as z:
+            source: Path | bytes = z.read(member)
+    else:
+        source = path
+    suffix = Path(name).suffix.lower()
+    if suffix in PDF_LIKE:
+        with pdfium.PdfDocument(source) as pdf:
+            pg = pdf[page]
+            width, height = pg.get_size()
+            region = _box(box, 1000, 1000)
+            # Render so the cut-out comes out about PICTURE_EDGE wide, within sensible limits.
+            share = max((region[2] - region[0]) / 1000, (region[3] - region[1]) / 1000) if region else 1
+            scale = min(max(PICTURE_EDGE / (max(width, height) * max(share, 0.05)), 0.5), 8.0)
+            bitmap = pg.render(scale=scale)
+            img = bitmap.to_pil()
+            bitmap.close()
+            pg.close()
+    else:
+        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
+            opened.seek(page)
+            img = ImageOps.exif_transpose(opened.copy())
+    region = _box(box, *img.size)
+    if region:
+        img = img.crop(region)
+    img = img.convert("RGB")
+    img.thumbnail((PICTURE_EDGE, PICTURE_EDGE))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=88)
+    return out.getvalue()

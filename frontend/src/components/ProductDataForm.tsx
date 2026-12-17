@@ -425,7 +425,7 @@
 //   );
 // }
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   api, BLANK_COMPONENT, BLANK_GARMENT, type Component, type Garment, type ProductData, type ProductDataOptions, type Style,
@@ -607,7 +607,7 @@ export default function ProductDataForm({ style, onSaved }: Props) {
       </section>
 
       {data.garments[open] && (
-        <GarmentForm key={open} garment={data.garments[open]} opts={opts} sets={setNames}
+        <GarmentForm key={open} styleId={style.id} garment={data.garments[open]} opts={opts} sets={setNames}
                      onChange={(patch) => setGarment(open, patch)}
                      onRemove={data.garments.length > 1 ? () => {
                        setData({ ...data, garments: data.garments.filter((_, j) => j !== open) });
@@ -885,8 +885,64 @@ function Components({ rows, kinds, onChange }: { rows: Component[]; kinds: strin
   );
 }
 
-function GarmentForm({ garment: g, opts, sets, onChange, onRemove }: {
-  garment: Garment; opts: ProductDataOptions; sets: string[]; onChange: (patch: Partial<Garment>) => void; onRemove?: () => void;
+/** The garment as drawn in the tech pack: the area of the page the AI pointed to, with where it came from.
+ *  Click it to open it full size. */
+function GarmentPicture({ styleId, garment: g }: { styleId: number; garment: Garment }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const key = [g.picture_source, g.picture_member, g.picture_page, g.picture_box].join("|");
+  useEffect(() => {
+    let made: string | null = null;
+    let live = true;
+    setUrl(null);
+    setFailed(null);
+    api.garmentPictureUrl(styleId, g)
+      .then((u) => { made = u; if (live) setUrl(u); else if (u) URL.revokeObjectURL(u); })
+      .catch((e) => live && setFailed((e as Error).message));
+    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [styleId, key]);
+  if (!g.picture_source) return null;
+  const file = (g.picture_member ? g.picture_member.split("/").pop() : g.picture_source.replace(/^\d+_/, "")) ?? "";
+  return (
+    <figure className="garment-picture">
+      {url ? (
+        <a href={url} target="_blank" rel="noreferrer" title="Open full size">
+          <img src={url} alt={g.picture_caption || g.name} />
+        </a>
+      ) : (
+        <div className="placeholder small muted">{failed ?? "Loading picture…"}</div>
+      )}
+      <figcaption className="small muted">
+        <div>{file} · page {(g.picture_page ?? 0) + 1}</div>
+        {g.picture_caption && <div>{g.picture_caption}</div>}
+      </figcaption>
+    </figure>
+  );
+}
+
+/** Fabric composition, one fabric per line ("Body: 97% BCI Cotton / 3% Elastane", "Rib cuffs: 100% Cotton") when
+ *  the garment is made of more than one fabric; stored as one text with the fabrics separated by "; ". */
+function Composition({ value, listed, onChange }: { value: string; listed: string[]; onChange: (v: string) => void }) {
+  const lines = value ? value.split("; ") : [];
+  const asWritten = value !== "" && lines.length === 1 && listed.length > 0 && !listed.includes(value);
+  return (
+    <label className="field composition">Composition
+      <textarea rows={Math.max(1, lines.length)} value={lines.join("\n")}
+                placeholder="e.g. 100% Cotton, or one fabric per line: Body: 100% Cotton"
+                className={asWritten ? "as-written" : ""}
+                title={lines.length > 1 ? "The garment is made of more than one fabric: one per line, by part"
+                  : asWritten ? "As written in the tech pack (not on the checklist)" : ""}
+                onChange={(e) => onChange(e.target.value.split("\n").map((l) => l.trim()).filter(Boolean).join("; ")
+                  + (e.target.value.endsWith("\n") ? "; " : ""))} />
+      {lines.length > 1 && <span className="small muted">{lines.length} fabrics</span>}
+    </label>
+  );
+}
+
+function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
+  styleId: number; garment: Garment; opts: ProductDataOptions; sets: string[];
+  onChange: (patch: Partial<Garment>) => void; onRemove?: () => void;
 }) {
   const strict = opts.strict_fields ?? STRICT_DEFAULT;
   const text = (key: TextKey, label: string, placeholder = "") => (
@@ -928,20 +984,24 @@ function GarmentForm({ garment: g, opts, sets, onChange, onRemove }: {
         <span className="spacer" />
         {onRemove && <button className="link danger" onClick={onRemove}>Remove garment</button>}
       </div>
-      <div className="form-grid" style={{ marginTop: 10 }}>
-        {text("name", "Tech pack label", "e.g. BS1")}
-        {pick("product_category", "B. Product category")}
-        <label className="field">Set in the pack
-          <input list="dl-sets" value={g.set_name} placeholder="e.g. Set 1 (blank if single)" onChange={(e) => onChange({ set_name: e.target.value })} />
-          <datalist id="dl-sets">{sets.map((s) => <option key={s} value={s} />)}</datalist>
-        </label>
-        {text("colour", "Colour", "e.g. Tofu 11-4801 TCX")}
-        {text("block", "Block / fit", "e.g. UH-BOTTOMS-04 OVERSIZED")}
+      <div className="garment-head">
+        <GarmentPicture styleId={styleId} garment={g} />
+        <div className="form-grid">
+          {text("name", "Tech pack label", "e.g. BS1")}
+          {pick("product_category", "B. Product category")}
+          <label className="field">Set in the pack
+            <input list="dl-sets" value={g.set_name} placeholder="e.g. Set 1 (blank if single)" onChange={(e) => onChange({ set_name: e.target.value })} />
+            <datalist id="dl-sets">{sets.map((s) => <option key={s} value={s} />)}</datalist>
+          </label>
+          {text("colour", "Colour", "e.g. Tofu 11-4801 TCX")}
+          {text("block", "Block / fit", "e.g. UH-BOTTOMS-04 OVERSIZED")}
+        </div>
       </div>
 
-      <h3 className="section">C. Fabric (main body fabric; other fabrics are in the fabric lines)</h3>
+      <h3 className="section">C. Fabric (composition lists every fabric of the garment; main body first)</h3>
       <div className="form-grid">
-        {pick("fabric_composition", "Composition")}
+        <Composition value={g.fabric_composition} listed={opts.fabric_composition ?? []}
+                     onChange={(v) => onChange({ fabric_composition: v })} />
         {pick("fabric_construction", "Construction")}
         {text("gsm", "GSM", "e.g. 180 or 280-300")}
         {text("yarn_count", "Yarn count", "e.g. 30s combed")}

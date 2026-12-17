@@ -366,6 +366,10 @@ export interface Garment {
   embroidery_type: string; embroidery_stitch_count: number | null; embroidery_size: string; embroidery_colours: number | null;
   trims: string[];
   components: Component[]; notes: string;
+  /** The garment's picture in the tech pack: which uploaded file and page (from 0), the area on it as
+   *  "x0,y0,x1,y1" in thousandths of the page, and a caption. Blank when the AI found no picture. */
+  picture: string; picture_box: string; picture_caption: string;
+  picture_source: string; picture_member: string; picture_page: number | null;
 }
 /** One fabric line of the tech pack, as read from it. */
 export interface TechPackFabricLine {
@@ -387,6 +391,7 @@ export const BLANK_GARMENT: Garment = {
   neck: "", opening: "", features: [], embellishments: [], print_technique: "", print_size: "", print_colours: null,
   print_position: "", print_coverage: "", embroidery_type: "", embroidery_stitch_count: null, embroidery_size: "",
   embroidery_colours: null, trims: [], components: [], notes: "",
+  picture: "", picture_box: "", picture_caption: "", picture_source: "", picture_member: "", picture_page: null,
 };
 
 export type InquiryStatus = "draft" | "sent" | "confirmed" | "lost";
@@ -553,6 +558,14 @@ export const api = {
   /** An object URL for a block image (fetched with the sign-in header); revoke it when done. */
   blockImageUrl: async (blockId: number, imageId: number) =>
     URL.createObjectURL(await (await fetchApi(`/blocks/${blockId}/images/${imageId}`)).blob()),
+  /** An object URL for a garment's picture cut from its tech pack page (fetched with the sign-in header); revoke
+   *  it when done. Null when the garment has no picture. */
+  garmentPictureUrl: async (styleId: number, g: Garment): Promise<string | null> => {
+    if (!g.picture_source) return null;
+    const q = new URLSearchParams({ source: g.picture_source, page: String(g.picture_page ?? 0),
+                                    member: g.picture_member ?? "", box: g.picture_box ?? "" });
+    return URL.createObjectURL(await (await fetchApi(`/styles/${styleId}/garment-picture?${q}`)).blob());
+  },
   documents: (styleId: number) => get<StyleDocument[]>(`/styles/${styleId}/documents`),
   uploadDocument: (styleId: number, file: File, kind: string) => {
     const form = new FormData();

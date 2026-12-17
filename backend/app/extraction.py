@@ -262,7 +262,9 @@ def _flat(model: type[BaseModel], skip: set[str] = set(), nested: dict | None = 
 
 
 ReadComponent = _flat(Component)
-ReadGarment = _flat(Garment, nested={"components": ReadComponent})
+# The AI says which picture shows the garment; the server works out the file and page from it.
+PICTURE_FROM_SERVER = {"picture_source", "picture_member", "picture_page"}
+ReadGarment = _flat(Garment, skip=PICTURE_FROM_SERVER, nested={"components": ReadComponent})
 ReadFabricLine = _flat(FabricLine, skip={"line_text"})
 HEADER = ("pack_type", "pack_units", "style_no", "customer_season", "country_of_origin", "department", "gender_age",
           "size_range", "notes")
@@ -374,6 +376,12 @@ Fill the schema from what the documents show. Rules:
   part made of another fabric (rib cuffs, neck tape, placket). Leave quantity or size "" when not stated.
 - notes (per garment and for the pack): short instructions that change cost and fit nowhere else (e.g. "topstitch
   DTM", "need elastane adding to spec", "scale buttons to sample").
+- picture: each page or image is labelled "[Picture N: file, page P]". For every garment give the picture that
+  shows it best, preferring a clear front view of that garment alone (a flat sketch, CAD or photo) over a page of
+  text, as "Picture N"; picture_box = the area around that garment on the picture as "x0,y0,x1,y1" in thousandths
+  of the picture's width and height from the top left (e.g. "60,120,480,610"), close around the garment and its
+  own label but leaving out other garments; picture_caption = a short description (e.g. "Top 1 cream waffle top,
+  front view"). Leave all three "" when no picture shows the garment.
 - product_data.fabric_lines: every fabric line as printed, one per garment part, split into its parts (gsm as
   written, ranges kept). When the document gives a part's fabric without a line, make a line for it.
 - Header: style_no, customer_season, country_of_origin (COO), department (e.g. Nightwear), gender_age (e.g. Baby
@@ -447,7 +455,50 @@ def extract(paths: list[Path]) -> TechPackExtract:
         "Extract the product data from this tech pack. The files are: " + "; ".join(batch.notes) + ".")}]
     result = call_model(content)
     result.sources = batch.notes
+    _locate_pictures(result, paths, batch.views)
+    all_compositions(result.product_data)
     return tidy(result)
+
+
+MAIN_PARTS = ("body", "main", "self", "shell", "all")
+
+
+def all_compositions(pd: ProductData) -> None:
+    """A garment made of more than one fabric gets every fabric's composition, by part, from its fabric lines:
+    "Body: 97% BCI Cotton / 3% Elastane; Rib cuffs: 100% Cotton". The main body fabric comes first; parts in the
+    same fabric are named together. A garment with one fabric keeps its composition as read."""
+    for garment in pd.garments:
+        by_fabric: dict[str, tuple[str, list[str]]] = {}
+        for line in pd.fabric_lines:
+            if _norm(line.garment) != _norm(garment.name) or not line.composition.strip():
+                continue
+            entry = by_fabric.setdefault(_norm(line.composition), (line.composition.strip(), []))
+            part = line.part.strip() or "Other"
+            if part not in entry[1]:
+                entry[1].append(part)
+        if len(by_fabric) < 2:
+            continue
+        main = _norm(garment.fabric_composition)
+        ordered = sorted(by_fabric.items(), key=lambda kv: (
+            not (kv[0] == main or any(p.lower().startswith(MAIN_PARTS) for p in kv[1][1]))))
+        garment.fabric_composition = "; ".join(f"{', '.join(parts)}: {text}" for _, (text, parts) in ordered)
+
+
+def _locate_pictures(result: TechPackExtract, paths: list[Path], views: list[dict]) -> None:
+    """Turn each garment's "Picture N" into the uploaded file and page it is; clear a reference to no picture."""
+    for garment in result.product_data.garments:
+        found = re.search(r"\d+", garment.picture or "")
+        n = int(found.group()) if found else 0
+        if 1 <= n <= len(views):
+            view = views[n - 1]
+            garment.picture = f"Picture {n}"
+            garment.picture_source = paths[view["file"]].name
+            garment.picture_member = view["member"]
+            garment.picture_page = view["page"]
+            if not garment.picture_caption:
+                garment.picture_caption = view["label"]
+        else:
+            garment.picture = garment.picture_box = garment.picture_caption = ""
 
 
 def tidy(result: TechPackExtract) -> TechPackExtract:
@@ -468,7 +519,7 @@ def tidy(result: TechPackExtract) -> TechPackExtract:
                 elif key in STRICT_FIELDS:
                     result.uncertain.append(f"{label}: {key.replace('_', ' ')} '{current}' is not a listed choice")
                     setattr(garment, key, "")
-                elif key in ("product_category", "fabric_composition", "fabric_construction"):
+                elif key in ("product_category", "fabric_composition", "fabric_construction") and "; " not in current:
                     result.uncertain.append(f"{label}: {key.replace('_', ' ')} '{current}' kept as written "
                                             "(not one of the listed choices)")
             elif isinstance(current, list):
