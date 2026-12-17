@@ -8,3 +8,8 @@ dist/
 *.db.bak*
 *.tsbuildinfo
 .claude/
+.env
+.env.*
+backend/.env
+backend/myenv
+FirstSteps/

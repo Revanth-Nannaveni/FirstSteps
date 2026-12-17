@@ -37,14 +37,15 @@ export default function App() {
   return (
     <UserContext.Provider value={context}>
       <div className="app">
-        <aside className="sidebar">
+        {/* <aside className="sidebar"> */}
+        <aside className="sidebar fixed left-0 top-0 h-screen w-[250px] overflow-hidden z-50">
           <div className="brand">First Steps<small>Pre-costing</small></div>
           <nav className="nav-group">
             <div className="nav-label">Costing</div>
             <NavLink to="/styles">Inquiries</NavLink>
             <NavLink to="/compare">Compare</NavLink>
           </nav>
-          <nav className="nav-group">
+          {/* <nav className="nav-group">
             <div className="nav-label">Master data</div>
             <NavLink to="/masters/blocks">Block master</NavLink>
             <NavLink to="/masters/customers">Customers &amp; terms</NavLink>
@@ -55,7 +56,7 @@ export default function App() {
             <NavLink to="/masters/cpm">Cost per minute</NavLink>
             <NavLink to="/masters/shades">Shade rates</NavLink>
             <NavLink to="/masters/currencies">Currency rates</NavLink>
-          </nav>
+          </nav> */}
           {context.user.role === "admin" && (
             <nav className="nav-group">
               <div className="nav-label">Admin</div>
@@ -68,7 +69,8 @@ export default function App() {
             <button className="link" onClick={context.signOut}>Sign out</button>
           </div>
         </aside>
-        <main className="main">
+        {/* <main className="main"> */}
+        <main className="main ml-[250px] h-screen overflow-y-auto">
           <Routes>
             <Route path="/" element={<Navigate to="/styles" replace />} />
             <Route path="/styles" element={<StylesPage />} />

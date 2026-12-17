@@ -35,7 +35,9 @@ a:hover { text-decoration: underline; }
 
 /* Layout */
 .app { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
-.sidebar { background: var(--chrome); color: var(--chrome-text); padding: 20px 12px; }
+.sidebar { background: var(--chrome); color: var(--chrome-text); padding: 20px 12px;
+  /* Fixed: stays in view while the page scrolls; scrolls by itself only if the menu is taller than the window. */
+  position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; }
 .brand { font-weight: 700; font-size: 16px; color: #fff; padding: 0 10px 18px; }
 .brand small { display: block; font-weight: 400; font-size: 12px; color: var(--accent); }
 .nav-group { margin-bottom: 18px; }
@@ -126,7 +128,7 @@ table.edit td.w-num { width: 110px; }
 }
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }
-  .sidebar { padding: 12px; }
+  .sidebar { padding: 12px; position: static; height: auto; overflow-y: visible; }
   .main { padding: 16px; }
 }
 
@@ -204,3 +206,10 @@ label.button-like:hover { background: #f0f2f5; }
 
 /* Package configuration */
 .package-config .unset { color: var(--warn); background: var(--warn-soft); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+/* Product data: values kept as the tech pack writes them, sets and component lines */
+.chip.custom { border-style: dashed; }
+.chip-add input { width: 130px; padding: 3px 8px; border-radius: 14px; font-size: 12px; }
+input.as-written { border-style: dashed; }
+.pack-sets { margin: 8px 0 0; padding-left: 18px; }
+.pack-sets li { margin: 2px 0; }
+table.components input, table.components select { width: 100%; min-width: 80px; }
