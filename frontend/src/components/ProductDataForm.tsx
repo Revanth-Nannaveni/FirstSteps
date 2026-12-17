@@ -921,21 +921,18 @@ function GarmentPicture({ styleId, garment: g }: { styleId: number; garment: Gar
   );
 }
 
-/** Fabric composition, one fabric per line ("Body: 97% BCI Cotton / 3% Elastane", "Rib cuffs: 100% Cotton") when
- *  the garment is made of more than one fabric; stored as one text with the fabrics separated by "; ". */
+/** Fabric composition on one line. A garment made of more than one fabric lists them all, appended by part:
+ *  "Body: 97% BCI Cotton / 3% Elastane; Rib cuffs: 100% Cotton". */
 function Composition({ value, listed, onChange }: { value: string; listed: string[]; onChange: (v: string) => void }) {
-  const lines = value ? value.split("; ") : [];
-  const asWritten = value !== "" && lines.length === 1 && listed.length > 0 && !listed.includes(value);
+  const fabrics = value ? value.split("; ").length : 0;
+  const asWritten = value !== "" && fabrics === 1 && listed.length > 0 && !listed.includes(value);
   return (
     <label className="field composition">Composition
-      <textarea rows={Math.max(1, lines.length)} value={lines.join("\n")}
-                placeholder="e.g. 100% Cotton, or one fabric per line: Body: 100% Cotton"
-                className={asWritten ? "as-written" : ""}
-                title={lines.length > 1 ? "The garment is made of more than one fabric: one per line, by part"
-                  : asWritten ? "As written in the tech pack (not on the checklist)" : ""}
-                onChange={(e) => onChange(e.target.value.split("\n").map((l) => l.trim()).filter(Boolean).join("; ")
-                  + (e.target.value.endsWith("\n") ? "; " : ""))} />
-      {lines.length > 1 && <span className="small muted">{lines.length} fabrics</span>}
+      <input list="dl-fabric_composition" value={value} placeholder="e.g. 100% Cotton; several fabrics: Body: ...; Rib: ..."
+             className={asWritten ? "as-written" : ""}
+             title={fabrics > 1 ? value : asWritten ? "As written in the tech pack (not on the checklist)" : ""}
+             onChange={(e) => onChange(e.target.value)} />
+      <datalist id="dl-fabric_composition">{listed.map((o) => <option key={o} value={o} />)}</datalist>
     </label>
   );
 }
@@ -998,7 +995,7 @@ function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
         </div>
       </div>
 
-      <h3 className="section">C. Fabric (composition lists every fabric of the garment; main body first)</h3>
+      <h3 className="section">C. Fabric (composition lists every fabric of the garment, main body first)</h3>
       <div className="form-grid">
         <Composition value={g.fabric_composition} listed={opts.fabric_composition ?? []}
                      onChange={(v) => onChange({ fabric_composition: v })} />

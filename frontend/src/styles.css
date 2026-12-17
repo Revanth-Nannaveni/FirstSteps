@@ -209,7 +209,7 @@ label.button-like:hover { background: #f0f2f5; }
 /* Product data: values kept as the tech pack writes them, sets and component lines */
 .chip.custom { border-style: dashed; }
 .chip-add input { width: 130px; padding: 3px 8px; border-radius: 14px; font-size: 12px; }
-input.as-written, textarea.as-written { border-style: dashed; }
+input.as-written { border-style: dashed; }
 .pack-sets { margin: 8px 0 0; padding-left: 18px; }
 .pack-sets li { margin: 2px 0; }
 table.components input, table.components select { width: 100%; min-width: 80px; }
@@ -224,7 +224,6 @@ table.components input, table.components select { width: 100%; min-width: 80px; 
 .garment-picture figcaption { margin-top: 6px; line-height: 1.35; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .garment-head { flex-direction: column; } .garment-picture { width: 100%; } }
 
-/* Composition lists every fabric of the garment, one per line: give it the width of two fields. */
+/* Composition lists every fabric of the garment on one line: give it the width of two fields. */
 .field.composition { grid-column: span 2; }
-.field.composition textarea { resize: vertical; min-height: 0; line-height: 1.4; font: inherit; }
 @media (max-width: 640px) { .field.composition { grid-column: auto; } }
