@@ -558,6 +558,10 @@ export const api = {
   /** An object URL for a block image (fetched with the sign-in header); revoke it when done. */
   blockImageUrl: async (blockId: number, imageId: number) =>
     URL.createObjectURL(await (await fetchApi(`/blocks/${blockId}/images/${imageId}`)).blob()),
+  /** An uploaded document's file, fetched with the sign-in header: shown in the browser where it can be, else a
+   *  download. */
+  documentFile: async (styleId: number, documentId: number) =>
+    (await fetchApi(`/styles/${styleId}/documents/${documentId}/file`)).blob(),
   /** An object URL for a garment's picture cut from its tech pack page (fetched with the sign-in header); revoke
    *  it when done. Null when the garment has no picture. */
   garmentPictureUrl: async (styleId: number, g: Garment): Promise<string | null> => {

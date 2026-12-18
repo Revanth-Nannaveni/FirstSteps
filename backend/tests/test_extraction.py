@@ -2,12 +2,20 @@
 Carter's 5PK BS tech pack shown in the 27 Nov 2026 walkthrough."""
 import io
 
+import pytest
+
 from PIL import Image
 
 from app import extraction
 from app.product_data import FabricLine, Garment, ProductData
 
 from .test_api import _hm_style, client  # noqa: F401  (client is a fixture)
+
+
+@pytest.fixture(autouse=True)
+def no_second_look(monkeypatch):
+    """The per-page look that places each garment's picture exactly is a real AI call: off unless a test sets it."""
+    monkeypatch.setattr(extraction, "call_locate", lambda page, garments: {})
 
 
 def _canned(content):
@@ -155,10 +163,18 @@ def test_pages_are_numbered_and_garment_pictures_cut_out(client, monkeypatch):
         assert labels == ["[Picture 1: techpack.png, page 1]"]
         result = _canned(content)
         result.product_data.garments[0].picture = "Picture 1"
-        result.product_data.garments[0].picture_box = "0,0,500,1000"
+        result.product_data.garments[0].picture_box = "100,100,900,900"  # rough
         result.product_data.garments[1].picture = "Picture 7"  # no such picture: cleared
         return result
     monkeypatch.setattr(extraction, "call_model", answer)
+    looked = []
+
+    def second_look(page_jpeg, garments):
+        looked.append(garments)
+        with Image.open(io.BytesIO(page_jpeg)) as img:
+            assert img.size == (400, 300)  # the whole page, with the grid drawn on it
+        return {"bs1": "0,0,500,1000"}  # the exact box replaces the rough one
+    monkeypatch.setattr(extraction, "call_locate", second_look)
     style = _hm_style(client)
     page = io.BytesIO()
     Image.new("RGB", (400, 300), "white").save(page, "PNG")
@@ -169,6 +185,7 @@ def test_pages_are_numbered_and_garment_pictures_cut_out(client, monkeypatch):
     assert bs1["picture_source"].endswith("_techpack.png")
     assert bs1["picture_caption"] == "techpack.png, page 1"  # the page label when the AI gave no caption
     assert (bs5["picture"], bs5["picture_source"]) == ("", "")
+    assert looked == [[("BS1", "techpack.png, page 1")]] and bs1["picture_box"] == "0,0,500,1000"  # one look, for the page BS1 is on
     r = client.get(f"/api/styles/{style['id']}/garment-picture",
                    params={"source": bs1["picture_source"], "page": 0, "box": bs1["picture_box"]})
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
@@ -216,3 +233,26 @@ def test_garment_of_several_fabrics_lists_every_composition():
     # Editing in the form can leave empty entries; they are dropped on save.
     assert Garment(fabric_composition="Body: 100% Cotton; ; Rib: 95% Cotton / 5% Elastane; ").fabric_composition == \
         "Body: 100% Cotton; Rib: 95% Cotton / 5% Elastane"
+
+
+def test_documents_can_be_viewed_or_downloaded(client):
+    """PDFs and images open in the browser, a TIFF is converted to an image it can show, and an Excel file is
+    downloaded; a document of another style is not served."""
+    style = _hm_style(client)
+    png = _upload(client, style["id"])
+    tif = io.BytesIO()
+    Image.new("RGB", (600, 400), "white").save(tif, "TIFF")
+    tiff = _upload(client, style["id"], name="cad sheet.tif", data=tif.getvalue())
+    sheet = _upload(client, style["id"], name="line sheet.xlsx", data=_xlsx())
+    url = lambda doc: f"/api/styles/{style['id']}/documents/{doc['id']}/file"  # noqa: E731
+    r = client.get(url(png))
+    assert r.headers["content-type"] == "image/png" and r.headers["content-disposition"].startswith("inline")
+    assert r.content == _png()
+    r = client.get(url(tiff))
+    assert r.headers["content-type"] == "image/jpeg" and r.headers["content-disposition"].startswith("inline")
+    with Image.open(io.BytesIO(r.content)) as img:
+        assert img.size == (600, 400)
+    r = client.get(url(sheet))
+    assert r.headers["content-disposition"] == "attachment; filename*=UTF-8''line%20sheet.xlsx"
+    other = _hm_style(client)
+    assert client.get(f"/api/styles/{other['id']}/documents/{png['id']}/file").status_code == 404

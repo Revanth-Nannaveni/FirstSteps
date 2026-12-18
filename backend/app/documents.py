@@ -323,7 +323,7 @@ def _box(box: str, width: int, height: int) -> tuple[int, int, int, int] | None:
             int(min(1000, x1 + pad_x) * width / 1000), int(min(1000, y1 + pad_y) * height / 1000))
 
 
-def picture(path: Path, member: str, page: int, box: str) -> bytes:
+def picture(path: Path, member: str, page: int, box: str, edge: int = PICTURE_EDGE) -> bytes:
     """A garment's picture as JPEG: the boxed area of one page or frame of an uploaded file (or of a file inside an
     uploaded zip), or the whole page when there is no usable box."""
     name = member or display_name(path)
@@ -340,7 +340,7 @@ def picture(path: Path, member: str, page: int, box: str) -> bytes:
             region = _box(box, 1000, 1000)
             # Render so the cut-out comes out about PICTURE_EDGE wide, within sensible limits.
             share = max((region[2] - region[0]) / 1000, (region[3] - region[1]) / 1000) if region else 1
-            scale = min(max(PICTURE_EDGE / (max(width, height) * max(share, 0.05)), 0.5), 8.0)
+            scale = min(max(edge / (max(width, height) * max(share, 0.05)), 0.5), 8.0)
             bitmap = pg.render(scale=scale)
             img = bitmap.to_pil()
             bitmap.close()
@@ -353,7 +353,34 @@ def picture(path: Path, member: str, page: int, box: str) -> bytes:
     if region:
         img = img.crop(region)
     img = img.convert("RGB")
-    img.thumbnail((PICTURE_EDGE, PICTURE_EDGE))
+    img.thumbnail((edge, edge))
     out = io.BytesIO()
     img.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
+def grid_page(path: Path, member: str, page: int) -> bytes:
+    """A whole page with a numbered grid over it (0-1000 across and down, lines every 100, ticks every 50), so the
+    AI can point to an area by reading the numbers rather than estimating."""
+    from PIL import ImageDraw, ImageFont
+    with Image.open(io.BytesIO(picture(path, member, page, ""))) as page_img:
+        img = page_img.convert("RGB")
+    width, height = img.size
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    font = ImageFont.load_default(size=max(12, width // 70))
+    for k in range(0, 1001, 50):
+        x, y = k * (width - 1) / 1000, k * (height - 1) / 1000
+        strong = k % 100 == 0
+        colour = (220, 0, 0, 150) if strong else (220, 0, 0, 60)
+        draw.line([(x, 0), (x, height)], fill=colour, width=2 if strong else 1)
+        draw.line([(0, y), (width, y)], fill=colour, width=2 if strong else 1)
+        if strong:
+            for tx, ty in ((x + 3, 2), (x + 3, height - font.size - 4)):
+                draw.text((tx, ty), str(k), fill=(200, 0, 0, 255), font=font, stroke_width=2, stroke_fill=(255, 255, 255, 255))
+            for tx, ty in ((3, y + 2), (width - font.size * 2.6, y + 2)):
+                draw.text((tx, ty), str(k), fill=(200, 0, 0, 255), font=font, stroke_width=2, stroke_fill=(255, 255, 255, 255))
+    img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=85)
     return out.getvalue()

@@ -456,8 +456,62 @@ def extract(paths: list[Path]) -> TechPackExtract:
     result = call_model(content)
     result.sources = batch.notes
     _locate_pictures(result, paths, batch.views)
+    refine_picture_boxes(result, paths)
     all_compositions(result.product_data)
     return tidy(result)
+
+
+
+LOCATE = """You find garments on one page of a garment tech pack. The page has a red grid drawn over it: numbers along
+the edges run from 0 to 1000 across (left to right) and down (top to bottom), with a line every 100 and a faint line
+every 50. For each garment named below, give the box around that garment's own picture (photo, flat sketch or CAD)
+on this page, read off the grid as "x0,y0,x1,y1": tight around the garment itself, including its label if the label
+is right next to it, but leaving out other garments, text boxes, colour swatches and logos. When two garments are
+drawn touching (e.g. a top over a bottom), split at the line where one ends and the other begins.
+Answer with one JSON object only: {"boxes": [{"garment": "<name as given>", "box": "x0,y0,x1,y1"}]}. Use "" for a
+garment that is not on this page."""
+
+
+def call_locate(page_jpeg: bytes, garments: list[tuple[str, str]]) -> dict[str, str]:
+    """Boxes for the named garments on one gridded page, by garment name. Kept separate so tests can replace it."""
+    client = anthropic.Anthropic()
+    names = "\n".join(f"- {name}: {caption}" if caption else f"- {name}" for name, caption in garments)
+    response = client.messages.create(
+        model=MODEL, max_tokens=4000, output_config={"effort": "medium"}, system=LOCATE,
+        messages=[{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.standard_b64encode(page_jpeg).decode()}},
+            {"type": "text", "text": "Garments to find on this page:\n" + names}]}])
+    text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
+    start, end = text.find("{"), text.rfind("}")
+    found = json.loads(text[start:end + 1]).get("boxes", []) if 0 <= start < end else []
+    return {_norm(b.get("garment", "")): str(b.get("box", "")) for b in found if isinstance(b, dict)}
+
+
+def refine_picture_boxes(result: TechPackExtract, paths: list[Path]) -> None:
+    """The first reading finds the right page for each garment but places its box only roughly. Ask again per page,
+    with a numbered grid drawn on it, for each garment's exact box; keep the rough box when that fails."""
+    from concurrent.futures import ThreadPoolExecutor
+    pages: dict[tuple[str, str, int], list[Garment]] = {}
+    for g in result.product_data.garments:
+        if g.picture_source and g.picture_page is not None:
+            pages.setdefault((g.picture_source, g.picture_member, g.picture_page), []).append(g)
+    by_name = {p.name: p for p in paths}
+
+    def locate(item):
+        (source, member, page), garments = item
+        try:
+            grid = documents.grid_page(by_name[source], member, page)
+            return garments, call_locate(grid, [(g.name, g.picture_caption) for g in garments])
+        except Exception:  # noqa: BLE001 - a failed refinement only means the rough box is kept
+            return garments, {}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for garments, boxes in pool.map(locate, pages.items()):
+            for g in garments:
+                box = boxes.get(_norm(g.name), "")
+                if documents._box(box, 1000, 1000):
+                    g.picture_box = box
 
 
 MAIN_PARTS = ("body", "main", "self", "shell", "all")

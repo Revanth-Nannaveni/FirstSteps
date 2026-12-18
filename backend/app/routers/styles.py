@@ -4,9 +4,11 @@ import zipfile
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote
 
 import pypdfium2 as pdfium
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -162,10 +164,47 @@ async def upload_document(style_id: int, file: UploadFile, kind: str = Form("des
     return doc
 
 
+# How each kind of upload is opened. A browser shows PDFs, images and text itself; an Illustrator file saved with
+# PDF compatibility (the default) is a PDF; a TIFF or BMP is converted to an image the browser can show; anything
+# else (Excel, Word, PowerPoint, zip) is downloaded to open in its own program.
+INLINE_TYPES = {".pdf": "application/pdf", ".ai": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+                ".txt": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8"}
+CONVERTED_TYPES = {".tif", ".tiff", ".bmp"}
+
+
+@router.get("/{style_id}/documents/{document_id}/file")
+def document_file(style_id: int, document_id: int, db: Session = Depends(get_db),
+                  user: models.User = Depends(current_user)):
+    """The uploaded file, to view in the browser where it can show it, otherwise to download."""
+    _style(db, style_id, user)
+    doc = db.get(models.StyleDocument, document_id)
+    if doc is None or doc.style_id != style_id:
+        raise HTTPException(404, "document not found")
+    path = Path(doc.stored_path)
+    if not path.is_file():
+        raise HTTPException(404, "the file is no longer on the server")
+    suffix = path.suffix.lower()
+    quoted = quote(doc.filename)
+    if suffix in CONVERTED_TYPES:
+        try:
+            data = _picture(str(path), path.stat().st_mtime, "", 0, "", 3000)
+        except (OSError, ValueError) as e:
+            raise HTTPException(422, "this image could not be converted for viewing") from e
+        return Response(data, media_type="image/jpeg",
+                        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(path.stem)}.jpg"})
+    if suffix in INLINE_TYPES:
+        return FileResponse(path, media_type=INLINE_TYPES[suffix],
+                            headers={"Content-Disposition": f"inline; filename*=UTF-8''{quoted}"})
+    return FileResponse(path, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
+
+
 @lru_cache(maxsize=64)
-def _picture(path: str, modified: float, member: str, page: int, box: str) -> bytes:
+def _picture(path: str, modified: float, member: str, page: int, box: str,
+             edge: int = documents.PICTURE_EDGE) -> bytes:
     """Cut-outs are cached: a page of a large TIFF or PDF takes seconds to render (modified time keys a re-upload)."""
-    return documents.picture(Path(path), member, page, box)
+    return documents.picture(Path(path), member, page, box, edge)
 
 
 @router.get("/{style_id}/garment-picture")

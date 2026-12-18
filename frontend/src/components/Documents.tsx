@@ -1,8 +1,11 @@
 import { useState } from "react";
 
-import { api } from "../api";
+import { api, type StyleDocument } from "../api";
 import { fmtDate } from "../format";
 import { useLoad } from "../hooks";
+
+/** Files the browser can show (Illustrator opens as PDF, TIFF is converted); the rest are downloaded. */
+const VIEWABLE = /\.(pdf|ai|png|jpe?g|gif|webp|svg|txt|csv|tiff?|bmp)$/i;
 
 const KINDS = [
   ["design", "Design file"],
@@ -17,6 +20,30 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  /** Open a document in a new tab, or download it when the browser can't show it. The tab is opened before the
+   *  file is fetched (with the sign-in header), so the browser does not block it as a pop-up. */
+  async function open(d: StyleDocument) {
+    const viewable = VIEWABLE.test(d.filename);
+    const tab = viewable ? window.open("", "_blank") : null;
+    if (tab) tab.document.title = d.filename;
+    setError(null);
+    try {
+      const url = URL.createObjectURL(await api.documentFile(styleId, d.id));
+      if (tab) {
+        tab.location.href = url;
+      } else {  // not viewable here, or the browser blocked the new tab: download it instead
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = d.filename;
+        a.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      tab?.close();
+      setError(`${d.filename}: ${(err as Error).message}`);
+    }
+  }
 
   async function upload(e: React.FormEvent) {
     e.preventDefault();
@@ -55,13 +82,19 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
         {docs.data?.length === 0 && <div className="empty">No documents uploaded.</div>}
         {!!docs.data?.length && (
           <table>
-            <thead><tr><th>File</th><th>Type</th><th>Uploaded</th></tr></thead>
+            <thead><tr><th>File</th><th>Type</th><th>Uploaded</th><th></th></tr></thead>
             <tbody>
               {docs.data.map((d) => (
                 <tr key={d.id}>
                   <td>{d.filename}</td>
                   <td>{KINDS.find(([k]) => k === d.kind)?.[1] ?? d.kind}</td>
                   <td className="muted">{fmtDate(d.uploaded_at)}</td>
+                  <td className="num">
+                    <button className="link" onClick={() => open(d)}
+                            title={VIEWABLE.test(d.filename) ? "Open in a new tab" : "Download to open in its own program"}>
+                      {VIEWABLE.test(d.filename) ? "View" : "Download"}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
