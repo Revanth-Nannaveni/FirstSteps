@@ -288,7 +288,8 @@ class StyleUpdate(BaseModel):
     inquiry_status: Literal["draft", "sent", "confirmed", "lost"] | None = None
     block_id: int | None = None
     pack_description: str | None = None
-    product_data: ProductData | None = None
+    product_data: ProductData | None = None  # saving the product data also clears the draft
+    product_draft: dict | None = None  # unsaved analysis; send null to discard it
 
 
 class StyleClone(BaseModel):
@@ -310,6 +311,7 @@ class StyleOut(ORM, StyleIn):
     block: BlockRef | None = None
     cloned_from_id: int | None = None
     product_data: ProductData | None = None
+    product_draft: dict | None = None  # the latest reading and unsaved edits (see models.Style)
     missing: list[str] = []  # product data still to collect
 
 

@@ -350,7 +350,7 @@ export default function StylePage() {
               <strong>Missing product information:</strong> {s.missing.join("; ")}.
             </div>
           )}
-          <ProductDataForm key={s.id} style={s} onSaved={(updated) => style.setData(updated)} />
+          <ProductDataForm key={s.id} style={s} onSaved={(updated) => style.setData(updated)} onDocumentsChanged={docs.reload} />
       {/* Similar products (the next step): switched off for now.
           {s.product_data && (s.missing.length === 0
             ? <SimilarProducts style={s} onUse={useAsBase} onNew={() => { setBasedOn("new product"); setTab("costing"); }} />

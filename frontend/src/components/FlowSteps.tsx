@@ -19,11 +19,16 @@ interface Props {
 export default function FlowSteps({ style, documents, onStep }: Props) {
   // const latest = log?.[0];
   const steps: { label: string; detail: string; done: boolean; tab: Parameters<Props["onStep"]>[0] }[] = [
-    { label: "Upload tech pack", detail: documents?.length ? `${documents.length} file(s)` : "not yet", done: !!documents?.length, tab: "documents" },
+    // The tech pack is uploaded and read on the product data tab itself.
+    {
+      label: "Read tech pack", tab: "product",
+      detail: style.product_draft || style.product_data ? `read · ${documents?.length ?? 0} file(s)` : documents?.length ? `${documents.length} file(s), not read` : "not yet",
+      done: !!(style.product_draft || style.product_data),
+    },
     {
       label: "Product data", tab: "product",
-      detail: style.product_data ? (style.missing.length ? `${style.missing.length} missing` : "complete") : "not entered",
-      done: !!style.product_data && style.missing.length === 0,
+      detail: style.product_draft ? "draft, not saved" : style.product_data ? (style.missing.length ? `${style.missing.length} missing` : "complete") : "not entered",
+      done: !style.product_draft && !!style.product_data && style.missing.length === 0,
     },
     // Later steps, switched off for now:
     // { label: "Similar product", detail: basedOn ?? (latest ? "costed" : "not chosen"), done: !!basedOn || !!latest, tab: "product" },

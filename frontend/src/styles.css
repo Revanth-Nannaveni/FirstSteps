@@ -227,3 +227,25 @@ table.components input, table.components select { width: 100%; min-width: 80px; 
 /* Composition lists every fabric of the garment on one line: give it the width of two fields. */
 .field.composition { grid-column: span 2; }
 @media (max-width: 640px) { .field.composition { grid-column: auto; } }
+
+/* Required fields: a red asterisk after the label. */
+.req { color: #c62828; font-weight: 700; margin-left: 2px; }
+
+/* The save button and its result, kept in view at the bottom of the screen. */
+.save-bar {
+  position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 0 -4px 16px; padding: 10px 12px; background: var(--surface, #fff);
+  border: 1px solid var(--border, #e2e2e2); border-radius: 10px; box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.06);
+}
+.save-ok { color: #2e7d32; font-weight: 600; }
+.save-error { color: #c62828; font-weight: 600; }
+
+/* Fabrics and the user's own fields in a garment. */
+.fabrics input { min-width: 90px; }
+.custom-field { margin-bottom: 6px; }
+.custom-field input { flex: 1; min-width: 140px; }
+label.button-like.disabled { opacity: 0.5; pointer-events: none; }
+
+/* Inquiry search and filters. */
+.inquiry-filters { padding: 10px; flex-wrap: wrap; }
+.inquiry-filters input[type="search"] { flex: 1; min-width: 240px; }

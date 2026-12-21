@@ -220,6 +220,9 @@ const EMPTY: StyleIn = {
 export default function StylesPage() {
   const navigate = useNavigate();
   const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [season, setSeason] = useState("");
+  const [customerId, setCustomerId] = useState(0);
   const styles = useLoad(() => api.styles(status), [status]);
   const customers = useLoad(api.customers, []);
   const [form, setForm] = useState<StyleIn | null>(null);
@@ -240,6 +243,16 @@ export default function StylesPage() {
     }
   }
 
+  const seasons = [...new Set((styles.data ?? []).map((s) => s.season).filter(Boolean))].sort().reverse();
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = (styles.data ?? []).filter((s) => {
+    if (season && s.season !== season) return false;
+    if (customerId && s.customer_id !== customerId) return false;
+    const text = [s.fsb_ref, s.pack_description, s.reference_no, s.customer.name, s.season, s.department, s.line, s.phase,
+                  s.block?.block_no, s.product_data?.style_no].join(" ").toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+
   return (
     <>
       <div className="page-head">
@@ -259,19 +272,19 @@ export default function StylesPage() {
           <h2>New inquiry</h2>
           {error && <div className="error">{error}</div>}
           <div className="form-grid">
-            <label className="field">Customer
+            <label className="field"><span>Customer<span className="req">*</span></span>
               <select value={form.customer_id} onChange={(e) => set("customer_id", e.target.value)}>
                 {customers.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </label>
             <label className="field">Inquiry date<input type="date" value={form.inquiry_date ?? ""} onChange={(e) => set("inquiry_date", e.target.value)} /></label>
             <label className="field">Customer reference<input value={form.reference_no} onChange={(e) => set("reference_no", e.target.value)} /></label>
-            <label className="field">Season<input value={form.season} onChange={(e) => set("season", e.target.value)} required /></label>
+            <label className="field"><span>Season<span className="req">*</span></span><input value={form.season} onChange={(e) => set("season", e.target.value)} required /></label>
             <label className="field">Department<input value={form.department} onChange={(e) => set("department", e.target.value)} /></label>
             <label className="field">Line<input value={form.line} onChange={(e) => set("line", e.target.value)} /></label>
             <label className="field">Phase<input value={form.phase} onChange={(e) => set("phase", e.target.value)} /></label>
           </div>
-          <label className="field" style={{ marginTop: 12 }}>Pack description
+          <label className="field" style={{ marginTop: 12 }}><span>Pack description<span className="req">*</span></span>
             <input value={form.pack_description} onChange={(e) => set("pack_description", e.target.value)} required
                    placeholder="e.g. 4PCS GULLI GIFTSET STRIPE" />
           </label>
@@ -298,17 +311,31 @@ export default function StylesPage() {
       {finding && <BlockFinder onClose={() => setFinding(false)} onPick={(b) => { setBlock(b); setFinding(false); }} />}
 
       <div className="card flush">
-        <div className="row" style={{ padding: 10 }}>
+        <div className="row inquiry-filters">
+          <input type="search" value={search} placeholder="Search FSB ref, description, customer ref, style no…"
+                 onChange={(e) => setSearch(e.target.value)} />
+          <select value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season">
+            <option value="">All seasons</option>
+            {seasons.map((s) => <option key={s}>{s}</option>)}
+          </select>
+          <select value={customerId} onChange={(e) => setCustomerId(Number(e.target.value))} aria-label="Customer">
+            <option value={0}>All customers</option>
+            {customers.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
           <span className="small muted">Status</span>
           {["", ...INQUIRY_STATUSES].map((s) => (
             <button key={s || "all"} className={status === s ? "primary" : ""} onClick={() => setStatus(s)}>
               {s ? s[0].toUpperCase() + s.slice(1) : "All"}
             </button>
           ))}
+          {(search || season || customerId > 0) && (
+            <button className="link" onClick={() => { setSearch(""); setSeason(""); setCustomerId(0); }}>Clear filters</button>
+          )}
         </div>
         {styles.error && <div className="error">{styles.error}</div>}
         {styles.data?.length === 0 && <div className="empty">No inquiries here yet.</div>}
-        {!!styles.data?.length && (
+        {!!styles.data?.length && !shown.length && <div className="empty">No inquiries match the search and filters.</div>}
+        {!!shown.length && (
           <table>
             <thead>
               <tr>
@@ -317,7 +344,7 @@ export default function StylesPage() {
               </tr>
             </thead>
             <tbody>
-              {styles.data.map((s) => (
+              {shown.map((s) => (
                 <tr key={s.id} className="clickable" onClick={() => navigate(`/styles/${s.id}`)}>
                   <td><strong>{s.fsb_ref}</strong></td>
                   <td>{fmtDate(s.inquiry_date ?? s.created_at)}</td>

@@ -17,7 +17,7 @@ const KINDS = [
 export default function Documents({ styleId, onChanged }: { styleId: number; onChanged?: () => void }) {
   const docs = useLoad(() => api.documents(styleId), [styleId]);
   const [kind, setKind] = useState<string>("techpack");
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -47,19 +47,24 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
 
   async function upload(e: React.FormEvent) {
     e.preventDefault();
-    if (!file) return;
+    if (!files.length) return;
+    const form = e.target as HTMLFormElement;
     setBusy(true);
-    try {
-      await api.uploadDocument(styleId, file, kind);
-      setFile(null);
-      (e.target as HTMLFormElement).reset();
-      docs.reload();
-      onChanged?.();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
+    setError(null);
+    const failed: string[] = [];
+    for (const f of files) {
+      try {
+        await api.uploadDocument(styleId, f, kind);
+      } catch (err) {
+        failed.push(`${f.name}: ${(err as Error).message}`);
+      }
     }
+    setFiles([]);
+    form.reset();
+    docs.reload();
+    onChanged?.();
+    if (failed.length) setError(`Not uploaded: ${failed.join("; ")}`);
+    setBusy(false);
   }
 
   return (
@@ -71,11 +76,13 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             {KINDS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
-          <input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-          <button className="primary" disabled={!file || busy}>Upload</button>
+          <input type="file" multiple onChange={(e) => setFiles([...(e.target.files ?? [])])} />
+          <button className="primary" disabled={!files.length || busy}>
+            {busy ? "Uploading…" : files.length > 1 ? `Upload ${files.length} files` : "Upload"}
+          </button>
         </div>
         <p className="muted small" style={{ marginBottom: 0 }}>
-          Tech packs uploaded here will feed automatic BOM drafting in a later release.
+          Choose several files at once if needed. To read tech packs, use the Product data tab.
         </p>
       </form>
       <div className="card flush">

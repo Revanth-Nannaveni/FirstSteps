@@ -366,11 +366,14 @@ export interface Garment {
   embroidery_type: string; embroidery_stitch_count: number | null; embroidery_size: string; embroidery_colours: number | null;
   trims: string[];
   components: Component[]; notes: string;
+  /** Details the user added that have no field of their own, e.g. "Care label" = "3 languages". */
+  custom_fields: CustomField[];
   /** The garment's picture in the tech pack: which uploaded file and page (from 0), the area on it as
    *  "x0,y0,x1,y1" in thousandths of the page, and a caption. Blank when the AI found no picture. */
   picture: string; picture_box: string; picture_caption: string;
   picture_source: string; picture_member: string; picture_page: number | null;
 }
+export interface CustomField { name: string; value: string }
 /** One fabric line of the tech pack, as read from it. */
 export interface TechPackFabricLine {
   garment: string; part: string; fabric_code: string; composition: string; construction: string; gsm: string;
@@ -382,6 +385,12 @@ export interface ProductData {
   department?: string; gender_age?: string; size_range?: string; notes?: string;
 }
 export interface TechPackExtract { pack_description: string; customer: string; product_data: ProductData; uncertain: string[]; sources?: string[] }
+/** The latest AI reading and unsaved edits, kept on the server until the product data is saved. */
+export interface ProductDraft { product_data: ProductData; read: Omit<TechPackExtract, "product_data"> | null; saved_at?: string }
+export const BLANK_FABRIC_LINE: TechPackFabricLine = {
+  garment: "", part: "", fabric_code: "", composition: "", construction: "", gsm: "", colour_code: "", colour_name: "",
+  print_reference: "", print_technique: "", line_text: "",
+};
 export type ProductDataOptions = Record<string, string[]>;
 export const BLANK_GARMENT: Garment = {
   name: "", product_category: "", set_name: "", colour: "", block: "",
@@ -390,7 +399,7 @@ export const BLANK_GARMENT: Garment = {
   aop_ground_colour: "", aop_technique: "", yarn_colours: null, stripe_width: "", stripe_repeat: "", finishes: [],
   neck: "", opening: "", features: [], embellishments: [], print_technique: "", print_size: "", print_colours: null,
   print_position: "", print_coverage: "", embroidery_type: "", embroidery_stitch_count: null, embroidery_size: "",
-  embroidery_colours: null, trims: [], components: [], notes: "",
+  embroidery_colours: null, trims: [], components: [], notes: "", custom_fields: [],
   picture: "", picture_box: "", picture_caption: "", picture_source: "", picture_member: "", picture_page: null,
 };
 
@@ -402,10 +411,11 @@ export interface Style extends StyleFlags {
   department: string; line: string; season: string; phase: string; pack_description: string; created_at?: string;
   inquiry_date: string | null; reference_no: string; inquiry_status: InquiryStatus;
   block_id: number | null; block: { id: number; block_no: string; description: string } | null; cloned_from_id: number | null;
-  product_data: ProductData | null; missing: string[];
+  product_data: ProductData | null; product_draft?: ProductDraft | null; missing: string[];
 }
-export type StyleIn = Omit<Style, "id" | "fsb_ref" | "customer" | "created_at" | "block" | "cloned_from_id" | "product_data" | "missing">;
-export type StyleUpdate = Partial<Pick<Style, keyof StyleFlags | "inquiry_date" | "reference_no" | "inquiry_status" | "block_id" | "pack_description" | "product_data">>;
+export type StyleIn = Omit<Style, "id" | "fsb_ref" | "customer" | "created_at" | "block" | "cloned_from_id" | "product_data" | "product_draft" | "missing">;
+export type StyleUpdate = Partial<Pick<Style, keyof StyleFlags | "inquiry_date" | "reference_no" | "inquiry_status" | "block_id" | "pack_description" | "product_data">>
+  & { product_draft?: Omit<ProductDraft, "saved_at"> | null };
 
 export interface SimilarProduct {
   style: Style; score: number; differences: string[]; revision: number | null; landed_fc: number | null; production_cost: number | null;

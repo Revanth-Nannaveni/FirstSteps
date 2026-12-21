@@ -284,6 +284,12 @@ class Component(BaseModel):
     specification: str = ""  # material, technique, colour, placement, artwork reference
 
 
+class CustomField(BaseModel):
+    """A detail the user adds to a garment, e.g. "Care label: 3 languages"."""
+    name: str = ""
+    value: str = ""
+
+
 class Garment(BaseModel):
     name: str = ""  # the tech pack's own label, e.g. BS1
     product_category: str = ""
@@ -329,6 +335,7 @@ class Garment(BaseModel):
     # Quantities, sizes and specs of badges, buttons, tapes, elastics, labels...
     components: list[Component] = []
     notes: str = ""  # anything else the tech pack says that affects cost
+    custom_fields: list[CustomField] = []  # details the user adds that have no field of their own
     # The garment's picture in the tech pack: the AI names the page ("Picture 3") and the area it is drawn in;
     # the server records which uploaded file and page that is, so the picture can be cut out and shown.
     picture: str = ""  # as the AI refers to it, e.g. "Picture 3"

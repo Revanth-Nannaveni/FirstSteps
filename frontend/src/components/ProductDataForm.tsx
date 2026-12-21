@@ -425,12 +425,13 @@
 //   );
 // }
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
-  api, BLANK_COMPONENT, BLANK_GARMENT, type Component, type Garment, type ProductData, type ProductDataOptions, type Style,
-  type TechPackExtract,
+  api, BLANK_COMPONENT, BLANK_FABRIC_LINE, BLANK_GARMENT, type Component, type CustomField, type Garment, type ProductData,
+  type ProductDataOptions, type ProductDraft, type Style, type TechPackFabricLine,
 } from "../api";
+import { fmtDate } from "../format";
 import { useLoad } from "../hooks";
 import NumInput from "./NumInput";
 
@@ -441,49 +442,132 @@ type ListKey = { [K in keyof Garment]: Garment[K] extends string[] ? K : never }
 const AOP = "AOP (All Over Print)";
 /** What "Upload and read" accepts; the server converts each into something the AI can read. */
 const TECH_PACK_TYPES = ".pdf,.ai,.png,.jpg,.jpeg,.webp,.gif,.tif,.tiff,.bmp,.xlsx,.xlsm,.csv,.txt,.pptx,.docx,.zip";
+const TECH_PACK_EXT = /\.(pdf|ai|png|jpe?g|webp|gif|tiff?|bmp|xlsx|xlsm|csv|txt|pptx|docx|zip)$/i;
+/** Uploaded document kinds the AI reads. */
+const READ_KINDS = ["techpack", "design", "artwork"];
 const YARN_DYED = ["Yarn Dyed Stripe", "Yarn Dyed Check"];
 /** Fields that must use a listed value (they select rates); the server's list wins once loaded. */
 const STRICT_DEFAULT = ["fabric_classification", "shade", "stripe_repeat"];
 
 /** Saved data from before a field existed loads with that field blank. */
 function complete(data: ProductData): ProductData {
-  return { ...data, garments: data.garments.map((g) => ({ ...BLANK_GARMENT, ...g, gsm: g.gsm == null ? "" : String(g.gsm) })) };
+  return {
+    ...data, fabric_lines: data.fabric_lines ?? [],
+    garments: data.garments.map((g) => ({ ...BLANK_GARMENT, ...g, gsm: g.gsm == null ? "" : String(g.gsm), custom_fields: g.custom_fields ?? [] })),
+  };
 }
 
 interface Props {
   style: Style;
   onSaved: (style: Style) => void;
+  onDocumentsChanged?: () => void;
 }
 
 /**
  * Tech pack analysis following First Steps' checklist: the pack, then per garment its product, fabric,
  * printing, finish, construction, embellishment and trims. Lists what is still missing before matching.
  */
-export default function ProductDataForm({ style, onSaved }: Props) {
+export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: Props) {
   const options = useLoad(api.productDataOptions, []);
-  const [data, setData] = useState<ProductData>(
-    style.product_data ? complete(style.product_data) : { pack_type: "", garments: [{ ...BLANK_GARMENT, name: "G1" }] });
+  const docs = useLoad(() => api.documents(style.id), [style.id]);
+  const draft = style.product_draft ?? null;
+  const savedData = style.product_data ? complete(style.product_data) : blankData();
+  const [data, setData] = useState<ProductData>(draft ? complete(draft.product_data) : savedData);
+  /** The product data as last saved, to tell whether there are unsaved changes. */
+  const [savedJson, setSavedJson] = useState(() => JSON.stringify(savedData));
+  /** The product data as last kept in the draft, so an unchanged form is not sent again. */
+  const draftJson = useRef(draft ? JSON.stringify(complete(draft.product_data)) : "");
+  const [draftAt, setDraftAt] = useState<string | null>(draft?.saved_at ?? null);
+  const [restored, setRestored] = useState(!!draft);
+  const [read, setRead] = useState<ProductDraft["read"]>(draft?.read ?? null);
   const [open, setOpen] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reading, setReading] = useState(false);
-  const [read, setRead] = useState<TechPackExtract | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);  // "Uploading 2 of 5…", "Reading…"
   const opts: ProductDataOptions = options.data ?? {};
+  const dirty = JSON.stringify(data) !== savedJson;
+  const techPacks = (docs.data ?? []).filter((d) => READ_KINDS.includes(d.kind));
 
-  /** Upload a tech pack (optional) and let AI read the product data from the style's tech pack files. */
-  async function readTechPack(file?: File) {
-    setReading(true);
+  // Keep unsaved changes as a draft on the server a moment after the last edit, so the analysis is not lost
+  // when the page is left or the browser closed before saving.
+  useEffect(() => {
+    const json = JSON.stringify(data);
+    if (!dirty || json === draftJson.current) return;
+    const timer = setTimeout(async () => {
+      try {
+        const updated = await api.updateStyle(style.id, { product_draft: { product_data: data, read } });
+        draftJson.current = json;
+        setDraftAt(updated.product_draft?.saved_at ?? new Date().toISOString());
+      } catch {
+        // The next edit tries again; the save button reports real failures.
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [data, dirty, read, style.id]);
+
+  /** Upload files (or a folder's files) as tech pack documents. Returns false if any failed. */
+  async function upload(files: File[]): Promise<boolean> {
+    const usable = files.filter((f) => TECH_PACK_EXT.test(f.name));
+    if (!usable.length) {
+      setError(files.length ? "None of these files can be read (see the supported types above)." : null);
+      return false;
+    }
     setError(null);
+    const failed: string[] = [];
+    for (const [n, f] of usable.entries()) {
+      setBusy(`Uploading ${n + 1} of ${usable.length}: ${f.name}…`);
+      try {
+        await api.uploadDocument(style.id, f, "techpack");
+      } catch (e) {
+        failed.push(`${f.name} (${(e as Error).message})`);
+      }
+    }
+    setBusy(null);
+    docs.reload();
+    onDocumentsChanged?.();
+    const skipped = files.length - usable.length;
+    if (failed.length || skipped) {
+      setError([failed.length && `Not uploaded: ${failed.join("; ")}.`,
+                skipped && `${skipped} file(s) of a type that cannot be read were left out.`].filter(Boolean).join(" "));
+    }
+    return failed.length < usable.length;
+  }
+
+  /** The one read action: upload any files chosen, then let AI read every uploaded tech pack file. */
+  async function readTechPack(files: File[] = []) {
+    if (files.length && !(await upload(files))) return;
+    setBusy("Reading the tech pack… this takes about a minute.");
+    setError(null);
+    setStatus(null);
     try {
-      if (file) await api.uploadDocument(style.id, file, "techpack");
       const result = await api.extract(style.id);
-      setRead(result);
-      setData(complete({ ...result.product_data, garments: result.product_data.garments.length ? result.product_data.garments : data.garments }));
+      const next = complete({ ...result.product_data, garments: result.product_data.garments.length ? result.product_data.garments : data.garments });
+      const { product_data: _, ...about } = result;
+      setRead(about);
+      setData(next);
+      draftJson.current = "";  // the server kept the raw reading; keep the completed form as the draft too
+      setRestored(false);
       setOpen(0);
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setReading(false);
+      setBusy(null);
+    }
+  }
+
+  async function discardDraft() {
+    if (!window.confirm("Discard the unsaved analysis and go back to the last saved product data?")) return;
+    try {
+      onSaved(await api.updateStyle(style.id, { product_draft: null }));
+      draftJson.current = "";
+      setData(JSON.parse(savedJson));
+      setRead(null);
+      setRestored(false);
+      setDraftAt(null);
+      setStatus({ ok: true, text: "Draft discarded." });
+    } catch (e) {
+      setStatus({ ok: false, text: `Not discarded: ${(e as Error).message}` });
     }
   }
 
@@ -494,69 +578,124 @@ export default function ProductDataForm({ style, onSaved }: Props) {
     </label>
   );
   const setNames = [...new Set(data.garments.map((g) => g.set_name).filter(Boolean))];
+  const lines = data.fabric_lines ?? [];
 
-  const setGarment = (i: number, patch: Partial<Garment>) =>
-    setData({ ...data, garments: data.garments.map((g, j) => (j === i ? { ...g, ...patch } : g)) });
+  /** Change a garment; a new label carries its fabric lines along. */
+  const setGarment = (i: number, patch: Partial<Garment>) => {
+    const old = data.garments[i].name;
+    const renamed = patch.name !== undefined && patch.name !== old;
+    setData({
+      ...data,
+      garments: data.garments.map((g, j) => (j === i ? { ...g, ...patch } : g)),
+      fabric_lines: renamed ? lines.map((l) => (l.garment === old ? { ...l, garment: patch.name! } : l)) : data.fabric_lines,
+    });
+  };
+  /** Replace a garment's fabric lines, and list every fabric in its composition. */
+  const setFabrics = (i: number, rows: TechPackFabricLine[]) => {
+    const g = data.garments[i];
+    const composition = compositionOf(rows);
+    setData({
+      ...data,
+      garments: data.garments.map((x, j) => (j === i && composition ? { ...x, fabric_composition: composition } : x)),
+      fabric_lines: [...lines.filter((l) => l.garment !== g.name), ...rows.map((r) => ({ ...r, garment: g.name }))],
+    });
+  };
 
   async function save() {
     setSaving(true);
+    setStatus(null);
     try {
-      onSaved(await api.updateStyle(style.id, { product_data: data }));
-      setError(null);
+      const updated = await api.updateStyle(style.id, { product_data: data });
+      onSaved(updated);
+      setSavedJson(JSON.stringify(data));
+      draftJson.current = "";
+      setDraftAt(null);
+      setRestored(false);
+      const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      setStatus({
+        ok: true,
+        text: `Saved at ${time}.` + (updated.missing.length ? ` ${updated.missing.length} detail(s) still missing (listed at the top).` : " Nothing is missing."),
+      });
     } catch (e) {
-      setError((e as Error).message);
+      setStatus({ ok: false, text: `Not saved: ${(e as Error).message}` });
     } finally {
       setSaving(false);
     }
   }
 
+  const fileButton = (label: string, folder: boolean) => (
+    <label className={`button-like ${busy ? "disabled" : ""}`}>
+      {label}
+      <input type="file" multiple accept={folder ? undefined : TECH_PACK_TYPES} hidden disabled={!!busy}
+             {...(folder ? { webkitdirectory: "", directory: "" } : {})}
+             onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; if (f.length) readTechPack(f); }} />
+    </label>
+  );
+
   return (
     <div>
       {error && <div className="error">{error}</div>}
-      <section className="card ai-read">
-        <div className="row">
-          <div>
-            <h2 style={{ margin: 0 }}>Read from tech pack</h2>
-            <div className="small muted">
-              AI reads the pack, garments, fabrics, prints and embroidery from the uploaded tech pack, designs and artwork:
-              PDF, Illustrator, images (incl. TIFF), Excel line sheets, PowerPoint, Word or a zip of these.
-              Check the result, fill what is missing, then save.
-            </div>
-          </div>
-          <span className="spacer" />
-          <label className="button-like">
-            Upload and read
-            <input type="file" accept={TECH_PACK_TYPES} hidden disabled={reading}
-                   onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) readTechPack(f); }} />
-          </label>
-          <button className="primary" disabled={reading} onClick={() => readTechPack()}>
-            {reading ? "Reading…" : "Read uploaded tech pack"}
-          </button>
+      {restored && draftAt && (
+        <div className="notice">
+          Restored your unsaved analysis from {fmtTime(draftAt)}. Check it and save, or{" "}
+          <button className="link" onClick={discardDraft}>discard it</button>.
         </div>
+      )}
+      <section className="card ai-read">
+        <h2 style={{ margin: 0 }}>Tech pack</h2>
+        <div className="small muted">
+          Add the tech pack, designs and artwork (several files or a whole folder): PDF, Illustrator, images (incl. TIFF),
+          Excel line sheets, PowerPoint, Word or a zip of these. AI reads the pack, garments, fabrics, prints and
+          embroidery from every file. Check the result, fill what is missing, then save.
+        </div>
+        <div className="row" style={{ marginTop: 10, flexWrap: "wrap" }}>
+          {techPacks.length > 0 ? (
+            <>
+              <button className="primary" disabled={!!busy} onClick={() => readTechPack()}>
+                {busy?.startsWith("Reading") ? "Reading…" : `Read tech pack (${techPacks.length} file${techPacks.length === 1 ? "" : "s"})`}
+              </button>
+              {fileButton("+ Add files and read", false)}
+              {fileButton("+ Add folder and read", true)}
+            </>
+          ) : (
+            <>
+              {fileButton("Upload and read tech pack", false)}
+              {fileButton("Upload a folder and read", true)}
+            </>
+          )}
+          {busy && <span className="small muted">{busy}</span>}
+        </div>
+        {techPacks.length > 0 && (
+          <div className="small muted" style={{ marginTop: 8 }}>
+            Uploaded: {techPacks.map((d) => d.filename).join(" · ")}
+          </div>
+        )}
         {read && (
-          <div style={{ marginTop: 12 }}>
-            <div className="notice">
-              Read {read.product_data.garments.length} garment(s) and {read.product_data.fabric_lines?.length ?? 0} fabric line(s)
-              {read.customer && ` for ${read.customer}`}{read.pack_description && ` (${read.pack_description})`}. Nothing is saved until you
-              save the product data.
-              {read.uncertain.length > 0 && <div className="small" style={{ marginTop: 4 }}>Please check: {read.uncertain.join("; ")}.</div>}
-              {!!read.sources?.length && (
-                <details className="small" style={{ marginTop: 4 }}>
-                  <summary>Files read ({read.sources.length})</summary>
-                  <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{read.sources.map((s) => <li key={s}>{s}</li>)}</ul>
-                </details>
-              )}
-            </div>
+          <div className="notice" style={{ marginTop: 12 }}>
+            Read {data.garments.length} garment(s) and {lines.length} fabric line(s)
+            {read.customer && ` for ${read.customer}`}{read.pack_description && ` (${read.pack_description})`}.
+            {dirty && " Kept as a draft until you save."}
+            {read.uncertain.length > 0 && <div className="small" style={{ marginTop: 4 }}>Please check: {read.uncertain.join("; ")}.</div>}
+            {!!read.sources?.length && (
+              <details className="small" style={{ marginTop: 4 }}>
+                <summary>Files read ({read.sources.length})</summary>
+                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{read.sources.map((s) => <li key={s}>{s}</li>)}</ul>
+              </details>
+            )}
           </div>
         )}
       </section>
 
-      <PackageConfiguration data={data} highlight={!!read} onOpen={setOpen} />
+      <PackageConfiguration data={data} highlight={!!read && dirty} onOpen={setOpen} />
 
       <section className="card">
-        <h2>Tech pack details</h2>
-        <div className="form-grid">
-          <label className="field">Pack type
+        <div className="row">
+          <h2 style={{ margin: 0 }}>Tech pack details</h2>
+          <span className="spacer" />
+          <span className="small muted"><span className="req">*</span> required</span>
+        </div>
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          <label className="field"><span>Pack type<Req /></span>
             <input list="dl-pack_type" value={data.pack_type} placeholder="choose or type"
                    onChange={(e) => setData({ ...data, pack_type: e.target.value })} />
             <datalist id="dl-pack_type">{opts.pack_type?.map((o) => <option key={o} value={o} />)}</datalist>
@@ -572,27 +711,6 @@ export default function ProductDataForm({ style, onSaved }: Props) {
         <label className="field" style={{ marginTop: 10 }}>Pack notes (instructions that affect cost)
           <textarea rows={2} value={data.notes ?? ""} onChange={(e) => setData({ ...data, notes: e.target.value })} />
         </label>
-        {!!data.fabric_lines?.length && (
-          <>
-            <h3 className="section">Fabric lines from the tech pack</h3>
-            <div style={{ overflowX: "auto" }}>
-              <table>
-                <thead>
-                  <tr><th>Garment</th><th>Part</th><th>Fabric</th><th>Composition</th><th>Construction</th><th className="num">GSM</th><th>Colour</th><th>Print</th></tr>
-                </thead>
-                <tbody>
-                  {data.fabric_lines.map((l, i) => (
-                    <tr key={i} title={l.line_text}>
-                      <td>{l.garment}</td><td>{l.part}</td><td>{l.fabric_code}</td><td>{l.composition}</td><td>{l.construction}</td>
-                      <td className="num">{l.gsm || ""}</td><td>{l.colour_code} {l.colour_name}</td>
-                      <td>{[l.print_reference, l.print_technique].filter(Boolean).join(" · ")}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
         <div className="row garment-tabs">
           {data.garments.map((g, i) => (
             <button key={i} className={open === i ? "primary" : ""} onClick={() => setOpen(i)}>
@@ -608,20 +726,66 @@ export default function ProductDataForm({ style, onSaved }: Props) {
 
       {data.garments[open] && (
         <GarmentForm key={open} styleId={style.id} garment={data.garments[open]} opts={opts} sets={setNames}
+                     fabrics={lines.filter((l) => l.garment === data.garments[open].name)}
+                     onFabrics={(rows) => setFabrics(open, rows)}
                      onChange={(patch) => setGarment(open, patch)}
                      onRemove={data.garments.length > 1 ? () => {
-                       setData({ ...data, garments: data.garments.filter((_, j) => j !== open) });
+                       const gone = data.garments[open].name;
+                       const others = data.garments.filter((_, j) => j !== open);
+                       setData({
+                         ...data, garments: others,
+                         fabric_lines: others.some((g) => g.name === gone) ? lines : lines.filter((l) => l.garment !== gone),
+                       });
                        setOpen(0);
                      } : undefined} />
       )}
 
-      <div className="row" style={{ marginBottom: 16 }}>
-        <button className="primary" disabled={saving} onClick={save}>Save product data</button>
-        {/* <span className="muted small">Saving checks what is still missing and finds similar existing products.</span> */}
-        <span className="muted small">Saving checks what is still missing.</span>
+      <div className="save-bar">
+        <button className="primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save product data"}</button>
+        {status ? (
+          <span className={status.ok ? "save-ok" : "save-error"} role="status">{status.ok ? "✓ " : "✕ "}{status.text}</span>
+        ) : dirty ? (
+          <span className="small muted">Unsaved changes{draftAt ? ` · draft kept ${fmtTime(draftAt)}` : ""}</span>
+        ) : (
+          <span className="small muted">All changes saved. Saving checks what is still missing.</span>
+        )}
       </div>
     </div>
   );
+}
+
+/** A required field's red asterisk. */
+function Req() {
+  return <span className="req" title="Required">*</span>;
+}
+
+function blankData(): ProductData {
+  return { pack_type: "", garments: [{ ...BLANK_GARMENT, name: "G1" }], fabric_lines: [] };
+}
+
+/** "14:05" today, otherwise "17 Dec 14:05". */
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? time : `${fmtDate(iso)} ${time}`;
+}
+
+/** A garment's composition from its fabric lines: one fabric as it is; several by part, main body first,
+ *  e.g. "Body: 100% Cotton; Rib cuffs, Neck binding: 95% Cotton / 5% Elastane". Blank when none is given. */
+function compositionOf(rows: TechPackFabricLine[]): string {
+  const groups: { composition: string; parts: string[] }[] = [];
+  for (const r of rows) {
+    const composition = r.composition.trim();
+    if (!composition) continue;
+    const key = composition.toLowerCase().replace(/\s+/g, " ");
+    const found = groups.find((g) => g.composition.toLowerCase().replace(/\s+/g, " ") === key);
+    const part = r.part.trim() || "Main";
+    if (found) { if (!found.parts.includes(part)) found.parts.push(part); } else groups.push({ composition, parts: [part] });
+  }
+  if (groups.length <= 1) return groups[0]?.composition ?? "";
+  const isMain = (g: { parts: string[] }) => g.parts.some((p) => /^(body|main|self|shell|all)\b/i.test(p));
+  groups.sort((a, b) => Number(isMain(b)) - Number(isMain(a)));
+  return groups.map((g) => `${g.parts.join(", ")}: ${g.composition}`).join("; ");
 }
 
 /**
@@ -635,14 +799,16 @@ function PackageConfiguration({ data, highlight, onOpen }: {
   /** A classification shown as text; a blank is marked so the gap stands out. */
   const value = (v: string | number | null | undefined) =>
     v === "" || v == null ? <span className="unset">Not stated</span> : <strong>{v}</strong>;
-  /** The tech pack's own fabric wording for a garment, from its fabric lines. */
-  const asSpecified = (name: string) => {
+  /** Every fabric of a garment, one per line: from its fabric lines, else its main fabric. */
+  const fabrics = (g: Garment) => {
     const seen = new Set<string>();
     for (const l of data.fabric_lines ?? []) {
-      if (l.garment !== name) continue;
+      if (l.garment !== g.name) continue;
       seen.add([l.part && `${l.part}:`, l.composition, l.construction, l.gsm && `${l.gsm} GSM`].filter(Boolean).join(" "));
     }
-    return [...seen].filter(Boolean).join("; ");
+    const listed = [...seen].filter(Boolean);
+    if (!listed.length) listed.push([g.fabric_composition, g.fabric_construction, g.gsm && `${g.gsm} GSM`].filter(Boolean).join(" · "));
+    return listed.filter(Boolean);
   };
   const label = (g: Garment, i: number) => g.name || `Garment ${i + 1}`;
   const link = (g: Garment, i: number) => (
@@ -657,7 +823,6 @@ function PackageConfiguration({ data, highlight, onOpen }: {
     else sets.push({ name: g.set_name, members: [{ g, i }] });
   });
   const hasSets = data.garments.some((g) => g.set_name);
-  const components = data.garments.flatMap((g, i) => g.components.map((c) => ({ g, i, c })));
 
   return (
     <section className={`card package-config ${highlight ? "ai-read" : ""}`}>
@@ -692,13 +857,13 @@ function PackageConfiguration({ data, highlight, onOpen }: {
         </ul>
       )}
 
-      <h3 className="section">B. Product identification and C. Fabric analysis</h3>
+      <h3 className="section">B. Product identification and C. Fabrics</h3>
       <div style={{ overflowX: "auto" }}>
         <table>
           <thead>
             <tr>
               <th>Garment</th>{hasSets && <th>Set</th>}<th>B. Product category</th><th>Colour</th><th>Block</th>
-              <th>Fabric composition</th><th>Construction</th><th className="num">GSM</th><th>As specified in the tech pack</th>
+              <th>C. Fabrics (composition, construction, GSM)</th>
             </tr>
           </thead>
           <tbody>
@@ -709,10 +874,9 @@ function PackageConfiguration({ data, highlight, onOpen }: {
                 <td>{value(g.product_category)}</td>
                 <td>{g.colour || <span className="muted">–</span>}</td>
                 <td className="small">{g.block || <span className="muted">–</span>}</td>
-                <td>{value(g.fabric_composition)}</td>
-                <td>{value(g.fabric_construction)}</td>
-                <td className="num">{value(g.gsm)}</td>
-                <td className="small muted">{asSpecified(g.name) || "–"}</td>
+                <td className="small">
+                  {fabrics(g).length ? fabrics(g).map((f, n) => <div key={n}>{f}</div>) : <span className="unset">Not stated</span>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -743,28 +907,6 @@ function PackageConfiguration({ data, highlight, onOpen }: {
           </tbody>
         </table>
       </div>
-
-      {components.length > 0 && (
-        <>
-          <h3 className="section">Components: quantities, sizes and specifications</h3>
-          <div style={{ overflowX: "auto" }}>
-            <table>
-              <thead>
-                <tr><th>Garment</th><th>Kind</th><th>Item</th><th className="num">Qty / garment</th><th>Size</th><th>Specification</th></tr>
-              </thead>
-              <tbody>
-                {components.map(({ g, i, c }, n) => (
-                  <tr key={n}>
-                    <td>{link(g, i)}</td><td>{c.kind || <span className="muted">–</span>}</td><td><strong>{c.item}</strong></td>
-                    <td className="num">{value(c.quantity)}</td><td>{value(c.size)}</td>
-                    <td className="small">{c.specification}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
 
       {aop.length > 0 && (
         <>
@@ -923,11 +1065,13 @@ function GarmentPicture({ styleId, garment: g }: { styleId: number; garment: Gar
 
 /** Fabric composition on one line. A garment made of more than one fabric lists them all, appended by part:
  *  "Body: 97% BCI Cotton / 3% Elastane; Rib cuffs: 100% Cotton". */
-function Composition({ value, listed, onChange }: { value: string; listed: string[]; onChange: (v: string) => void }) {
+function Composition({ value, listed, required, onChange }: {
+  value: string; listed: string[]; required?: boolean; onChange: (v: string) => void;
+}) {
   const fabrics = value ? value.split("; ").length : 0;
   const asWritten = value !== "" && fabrics === 1 && listed.length > 0 && !listed.includes(value);
   return (
-    <label className="field composition">Composition
+    <label className="field composition"><span>Composition{required && <Req />}</span>
       <input list="dl-fabric_composition" value={value} placeholder="e.g. 100% Cotton; several fabrics: Body: ...; Rib: ..."
              className={asWritten ? "as-written" : ""}
              title={fabrics > 1 ? value : asWritten ? "As written in the tech pack (not on the checklist)" : ""}
@@ -937,18 +1081,22 @@ function Composition({ value, listed, onChange }: { value: string; listed: strin
   );
 }
 
-function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
+function GarmentForm({ styleId, garment: g, opts, sets, fabrics, onFabrics, onChange, onRemove }: {
   styleId: number; garment: Garment; opts: ProductDataOptions; sets: string[];
+  fabrics: TechPackFabricLine[]; onFabrics: (rows: TechPackFabricLine[]) => void;
   onChange: (patch: Partial<Garment>) => void; onRemove?: () => void;
 }) {
   const strict = opts.strict_fields ?? STRICT_DEFAULT;
+  const need = requiredFields(g);
+  /** A field's label, with a red asterisk when it must be filled. */
+  const name = (key: keyof Garment, label: string) => <span>{label}{need.has(key) && <Req />}</span>;
   const text = (key: TextKey, label: string, placeholder = "") => (
-    <label className="field">{label}<input value={g[key]} placeholder={placeholder} onChange={(e) => onChange({ [key]: e.target.value })} /></label>
+    <label className="field">{name(key, label)}<input value={g[key]} placeholder={placeholder} onChange={(e) => onChange({ [key]: e.target.value })} /></label>
   );
   /** A choice field. Fields that select rates take a listed value only; the others also take the tech pack's
    *  own wording (type it, or pick a suggestion). */
   const pick = (key: TextKey, label: string, list: string = key) => strict.includes(key) ? (
-    <label className="field">{label}
+    <label className="field">{name(key, label)}
       <select value={g[key]} onChange={(e) => onChange({ [key]: e.target.value })}>
         <option value="">–</option>
         {opts[list]?.map((o) => <option key={o}>{o}</option>)}
@@ -956,7 +1104,7 @@ function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
       </select>
     </label>
   ) : (
-    <label className="field">{label}
+    <label className="field">{name(key, label)}
       <input list={`dl-${list}`} value={g[key]} placeholder="choose or type"
              className={g[key] && opts[list] && !opts[list].includes(g[key]) ? "as-written" : ""}
              title={g[key] && opts[list] && !opts[list].includes(g[key]) ? "As written in the tech pack (not on the checklist)" : ""}
@@ -965,7 +1113,7 @@ function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
     </label>
   );
   const number = (key: NumKey, label: string) => (
-    <label className="field">{label}<NumInput value={g[key]} onChange={(v) => onChange({ [key]: v || null })} /></label>
+    <label className="field">{name(key, label)}<NumInput value={g[key]} onChange={(v) => onChange({ [key]: v || null })} /></label>
   );
   const chips = (key: ListKey, list: string = key) => (
     <Chips values={g[key]} listed={opts[list] ?? []} onChange={(v) => onChange({ [key]: v })} />
@@ -995,9 +1143,13 @@ function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
         </div>
       </div>
 
-      <h3 className="section">C. Fabric (composition lists every fabric of the garment, main body first)</h3>
-      <div className="form-grid">
-        <Composition value={g.fabric_composition} listed={opts.fabric_composition ?? []}
+      <h3 className="section">C. Fabrics</h3>
+      <div className="small muted" style={{ marginBottom: 6 }}>
+        Every fabric of the garment, one line each. Add any the tech pack leaves out; the composition below lists them all.
+      </div>
+      <Fabrics rows={fabrics} onChange={onFabrics} />
+      <div className="form-grid" style={{ marginTop: 10 }}>
+        <Composition value={g.fabric_composition} listed={opts.fabric_composition ?? []} required={need.has("fabric_composition")}
                      onChange={(v) => onChange({ fabric_composition: v })} />
         {pick("fabric_construction", "Construction")}
         {text("gsm", "GSM", "e.g. 180 or 280-300")}
@@ -1059,7 +1211,7 @@ function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
         </div>
       )}
 
-      <h3 className="section">H. Trims and accessories</h3>
+      <h3 className="section">H. Trims, accessories and components</h3>
       {chips("trims")}
       {both.length > 0 && (
         <div className="notice small" style={{ marginTop: 8 }}>
@@ -1067,15 +1219,89 @@ function GarmentForm({ styleId, garment: g, opts, sets, onChange, onRemove }: {
         </div>
       )}
 
-      <h3 className="section">Components: quantity, size and specification</h3>
-      <div className="small muted" style={{ marginBottom: 6 }}>
-        One line per badge, button, snap, tape, elastic, label or other part, with its quantity per garment.
+      <div className="small muted" style={{ margin: "12px 0 6px" }}>
+        Components: one line per badge, button, snap, tape, elastic, label or other part, with its quantity per garment.
       </div>
       <Components rows={g.components} kinds={opts.component_kind ?? []} onChange={(rows) => onChange({ components: rows })} />
+
+      <h3 className="section">Other details</h3>
+      <div className="small muted" style={{ marginBottom: 6 }}>Anything else to record that has no field above, e.g. care label, packing, testing.</div>
+      <CustomFields rows={g.custom_fields} onChange={(rows) => onChange({ custom_fields: rows })} />
 
       <label className="field" style={{ marginTop: 12 }}>Notes (instructions that affect cost)
         <textarea rows={2} value={g.notes} onChange={(e) => onChange({ notes: e.target.value })} />
       </label>
     </section>
+  );
+}
+/** The fields a garment must have before matching: the same rules as the server's "missing" list. */
+function requiredFields(g: Garment): Set<keyof Garment> {
+  const need: (keyof Garment)[] = ["product_category", "fabric_composition", "fabric_construction", "gsm", "fabric_classification"];
+  if (g.fabric_classification === "Solid Dyed") need.push("shade");
+  if (g.fabric_classification === AOP) need.push("aop_colours", "aop_coverage_pct", "aop_technique");
+  if (YARN_DYED.includes(g.fabric_classification)) need.push("yarn_colours");
+  if (g.embellishments.includes("Placement Print")) need.push("print_technique", "print_size", "print_colours");
+  if (g.embellishments.some((e) => e === "Embroidery" || e === "Applique")) need.push("embroidery_type", "embroidery_stitch_count");
+  return new Set(need);
+}
+
+/** A garment's fabrics, one editable line each (as read from the tech pack, or added). */
+function Fabrics({ rows, onChange }: { rows: TechPackFabricLine[]; onChange: (rows: TechPackFabricLine[]) => void }) {
+  const set = (i: number, patch: Partial<TechPackFabricLine>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const cell = (i: number, key: keyof TechPackFabricLine, placeholder: string) => (
+    <td><input value={rows[i][key]} placeholder={placeholder} onChange={(e) => set(i, { [key]: e.target.value })} /></td>
+  );
+  return (
+    <>
+      {rows.length > 0 && (
+        <div style={{ overflowX: "auto" }}>
+          <table className="components fabrics">
+            <thead>
+              <tr>
+                <th>Part</th><th>Composition</th><th>Construction</th><th>GSM</th><th>Fabric code</th>
+                <th>Colour</th><th>Print / artwork</th><th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i} title={r.line_text ? `As printed: ${r.line_text}` : ""}>
+                  {cell(i, "part", "e.g. Body")}
+                  {cell(i, "composition", "e.g. 100% Cotton")}
+                  {cell(i, "construction", "e.g. Single Jersey")}
+                  {cell(i, "gsm", "e.g. 180")}
+                  {cell(i, "fabric_code", "")}
+                  <td><input value={[r.colour_code, r.colour_name].filter(Boolean).join(" ")} placeholder="code and name"
+                             onChange={(e) => set(i, { colour_code: "", colour_name: e.target.value })} /></td>
+                  <td><input value={[r.print_reference, r.print_technique].filter(Boolean).join(" · ")} placeholder="reference · technique"
+                             onChange={(e) => {
+                               const [ref, ...tech] = e.target.value.split(" · ");
+                               set(i, { print_reference: ref, print_technique: tech.join(" · ") });
+                             }} /></td>
+                  <td><button className="link danger" onClick={() => onChange(rows.filter((_, j) => j !== i))}>Remove</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <button className="link" onClick={() => onChange([...rows, { ...BLANK_FABRIC_LINE, part: rows.length ? "" : "Body" }])}>+ Add fabric</button>
+    </>
+  );
+}
+
+/** The user's own fields: a name and a value each. */
+function CustomFields({ rows, onChange }: { rows: CustomField[]; onChange: (rows: CustomField[]) => void }) {
+  const set = (i: number, patch: Partial<CustomField>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <>
+      {rows.map((r, i) => (
+        <div key={i} className="row custom-field">
+          <input value={r.name} placeholder="Field, e.g. Care label" onChange={(e) => set(i, { name: e.target.value })} />
+          <input value={r.value} placeholder="Value, e.g. 3 languages, woven" onChange={(e) => set(i, { value: e.target.value })} />
+          <button className="link danger" onClick={() => onChange(rows.filter((_, j) => j !== i))}>Remove</button>
+        </div>
+      ))}
+      <button className="link" onClick={() => onChange([...rows, { name: "", value: "" }])}>+ Add field</button>
+    </>
   );
 }

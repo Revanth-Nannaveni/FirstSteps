@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from sqlalchemy import inspect, text
+
 from .db import Base, engine
 from .routers import blocks, compare, flow, masters, styles, users
 
@@ -10,7 +12,23 @@ from .routers import blocks, compare, flow, masters, styles, users
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
+    _add_new_columns()
     yield
+
+
+# Columns added after a database was first created: create_all makes new tables only, so add these to an
+# existing database (SQLite keeps the data; the new column starts empty).
+NEW_COLUMNS = {"styles": {"product_draft": "JSON"}}
+
+
+def _add_new_columns() -> None:
+    have = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in NEW_COLUMNS.items():
+            existing = {c["name"] for c in have.get_columns(table)}
+            for name, kind in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {kind}"))
 
 
 app = FastAPI(title="First Steps Costing API", lifespan=lifespan)

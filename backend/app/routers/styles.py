@@ -9,12 +9,14 @@ from urllib.parse import quote
 import pypdfium2 as pdfium
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import documents, export, extraction, models, schemas, services
 from ..auth import current_user, require_customer
 from ..db import BACKEND_DIR, get_db
+from ..product_data import ProductData
 
 router = APIRouter(prefix="/api/styles", tags=["styles and costing"])
 
@@ -83,10 +85,21 @@ def update_style(style_id: int, body: schemas.StyleUpdate, db: Session = Depends
     changes = body.model_dump(exclude_unset=True)
     if "block_id" in changes:
         _check_block(db, changes["block_id"])
+    if "product_draft" in changes and changes["product_draft"] is not None:
+        draft = ProductDraft.model_validate(changes["product_draft"])
+        changes["product_draft"] = {**draft.model_dump(), "saved_at": datetime.now().isoformat(timespec="seconds")}
+    if changes.get("product_data") is not None:
+        changes["product_draft"] = None  # saved: the draft has served its purpose
     for key, value in changes.items():
         setattr(style, key, value)
     db.commit()
     return style
+
+
+class ProductDraft(BaseModel):
+    """Unsaved analysis: the product data as last edited, and what the AI reading said about it."""
+    product_data: ProductData
+    read: dict | None = None
 
 
 @router.get("/{style_id}/similar", response_model=list[schemas.SimilarProduct])
@@ -109,9 +122,16 @@ def extract_product_data(style_id: int, body: schemas.ExtractRequest, db: Sessio
     else:
         docs = [d for d in docs if d.kind in ("techpack", "design", "artwork")]
     try:
-        return extraction.extract([Path(d.stored_path) for d in docs])
+        result = extraction.extract([Path(d.stored_path) for d in docs])
     except extraction.ExtractionError as e:
         raise HTTPException(422, str(e))
+    # Keep the reading as a draft, so it is not lost if the page is left before saving.
+    style = _style(db, style_id, user)
+    style.product_draft = {"product_data": result.product_data.model_dump(),
+                           "read": result.model_dump(exclude={"product_data"}),
+                           "saved_at": datetime.now().isoformat(timespec="seconds")}
+    db.commit()
+    return result
 
 
 @router.post("/{style_id}/clone", response_model=schemas.StyleOut, status_code=201)

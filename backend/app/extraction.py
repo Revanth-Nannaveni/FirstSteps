@@ -264,7 +264,8 @@ def _flat(model: type[BaseModel], skip: set[str] = set(), nested: dict | None = 
 ReadComponent = _flat(Component)
 # The AI says which picture shows the garment; the server works out the file and page from it.
 PICTURE_FROM_SERVER = {"picture_source", "picture_member", "picture_page"}
-ReadGarment = _flat(Garment, skip=PICTURE_FROM_SERVER, nested={"components": ReadComponent})
+NOT_READ = PICTURE_FROM_SERVER | {"custom_fields"}  # filled by the server or the user, not the AI
+ReadGarment = _flat(Garment, skip=NOT_READ, nested={"components": ReadComponent})
 ReadFabricLine = _flat(FabricLine, skip={"line_text"})
 HEADER = ("pack_type", "pack_units", "style_no", "customer_season", "country_of_origin", "department", "gender_age",
           "size_range", "notes")

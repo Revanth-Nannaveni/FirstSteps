@@ -256,3 +256,27 @@ def test_documents_can_be_viewed_or_downloaded(client):
     assert r.headers["content-disposition"] == "attachment; filename*=UTF-8''line%20sheet.xlsx"
     other = _hm_style(client)
     assert client.get(f"/api/styles/{other['id']}/documents/{png['id']}/file").status_code == 404
+
+
+def test_reading_and_unsaved_edits_are_kept_as_a_draft_until_saved(client, monkeypatch):
+    """A reading is kept on the style straight away, edits replace it, saving clears it; own fields are kept."""
+    style = _hm_style(client)
+    _upload(client, style["id"])
+    read = extraction.TechPackExtract(pack_description="3PK", customer="H&M", uncertain=["G1: GSM"],
+                                      product_data=ProductData(pack_type="Multipack", garments=[Garment(name="G1")]))
+    monkeypatch.setattr(extraction, "extract", lambda paths: read)
+    assert client.post(f"/api/styles/{style['id']}/extract", json={}).status_code == 200
+    draft = client.get(f"/api/styles/{style['id']}").json()["product_draft"]
+    assert draft["product_data"]["garments"][0]["name"] == "G1" and draft["read"]["uncertain"] == ["G1: GSM"]
+    assert draft["saved_at"]
+
+    edited = {"pack_type": "Multipack", "garments": [
+        {"name": "G1", "custom_fields": [{"name": "Care label", "value": "3 languages"}]}]}
+    r = client.patch(f"/api/styles/{style['id']}", json={"product_draft": {"product_data": edited, "read": draft["read"]}})
+    assert r.json()["product_draft"]["product_data"]["garments"][0]["custom_fields"] == [{"name": "Care label", "value": "3 languages"}]
+    assert r.json()["product_data"] is None  # a draft is not the saved product data
+
+    r = client.patch(f"/api/styles/{style['id']}", json={"product_data": edited})
+    assert r.json()["product_draft"] is None
+    assert r.json()["product_data"]["garments"][0]["custom_fields"][0]["value"] == "3 languages"
+    assert "custom_fields" not in extraction.TEMPLATE  # the AI is not asked for them

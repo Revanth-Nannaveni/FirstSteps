@@ -244,6 +244,9 @@ class Style(Base):
     cloned_from_id: Mapped[int | None] = mapped_column(ForeignKey("styles.id"))
     # Tech pack analysis: pack type and per-garment product data (see app/product_data.py).
     product_data: Mapped[dict | None] = mapped_column(JSON)
+    # The latest AI reading and unsaved edits, kept until the product data is saved or the draft discarded:
+    # {"product_data": {...}, "read": {customer, pack_description, uncertain, sources} | None, "saved_at": iso}.
+    product_draft: Mapped[dict | None] = mapped_column(JSON)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     customer: Mapped[Customer] = relationship()
