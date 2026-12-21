@@ -249,3 +249,9 @@ label.button-like.disabled { opacity: 0.5; pointer-events: none; }
 /* Inquiry search and filters. */
 .inquiry-filters { padding: 10px; flex-wrap: wrap; }
 .inquiry-filters input[type="search"] { flex: 1; min-width: 240px; }
+
+/* A matched product's details beside this product's: differing criteria highlighted. */
+.side-by-side { max-width: 820px; margin: 4px 0 8px; }
+.side-by-side th { text-align: left; font-weight: 500; color: var(--muted, #666); width: 28%; }
+.side-by-side tr.differs td { background: #fff4e5; font-weight: 600; }
+.side-by-side tr.garment-row th { color: inherit; font-weight: 700; padding-top: 10px; }

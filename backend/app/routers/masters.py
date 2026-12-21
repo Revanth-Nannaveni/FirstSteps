@@ -115,6 +115,25 @@ def create_template(body: schemas.ProcessTemplateIn, db: Session = Depends(get_d
     return row
 
 
+@router.get("/matching-settings", response_model=schemas.MatchingSettings)
+def get_matching_settings(db: Session = Depends(get_db)):
+    """How similar products are found: the criteria compared, GSM tolerance and minimum match."""
+    return services.matching_settings(db)
+
+
+@router.put("/matching-settings", response_model=schemas.MatchingSettings, dependencies=ADMIN)
+def set_matching_settings(body: schemas.MatchingSettings, db: Session = Depends(get_db)):
+    from ..product_data import Garment
+    unknown = [c for c in body.criteria if c not in Garment.model_fields]
+    if unknown or not (body.criteria or body.pack_type):
+        raise HTTPException(422, f"unknown criteria: {', '.join(unknown)}" if unknown else "choose at least one criterion")
+    row = db.get(models.AppSetting, "matching") or models.AppSetting(key="matching")
+    row.value = body.model_dump()
+    db.add(row)
+    db.commit()
+    return body
+
+
 @router.post("/fabric-rate", response_model=schemas.FabricRateOut)
 def calculate_fabric_rate(body: schemas.FabricRateRequest, db: Session = Depends(get_db)):
     try:

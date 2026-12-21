@@ -1,3 +1,4 @@
+import re
 """Glue between stored master data and the pure costing engine."""
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -55,9 +56,17 @@ def currency_rate(db: Session, code: str, season: str):
     return row
 
 
-def similar_products(db: Session, style: models.Style, user: models.User, limit: int = 3) -> list[schemas.SimilarProduct]:
-    """Existing costed products closest to this style's product data, with their latest cost."""
+def matching_settings(db: Session) -> schemas.MatchingSettings:
+    """The admin's matching settings, else the defaults."""
+    row = db.get(models.AppSetting, "matching")
+    return schemas.MatchingSettings.model_validate(row.value if row else {})
+
+
+def similar_products(db: Session, style: models.Style, user: models.User) -> list[schemas.SimilarProduct]:
+    """Existing costed products closest to this style's product data, with their latest cost. Each is marked
+    similar when it reaches the minimum score of the matching settings."""
     from .product_data import ProductData, similarity
+    settings = matching_settings(db)
     mine = ProductData.model_validate(style.product_data or {})
     query = select(models.Style).where(models.Style.id != style.id, models.Style.product_data.is_not(None))
     if user.role != "admin":
@@ -68,13 +77,107 @@ def similar_products(db: Session, style: models.Style, user: models.User, limit:
                                    .order_by(models.Costing.revision.desc()).limit(1))
         if latest_costing is None:
             continue
-        score, differences = similarity(mine, ProductData.model_validate(other.product_data))
+        score, differences = similarity(mine, ProductData.model_validate(other.product_data), settings.criteria,
+                                        settings.gsm_tolerance, settings.pack_type)
         production = next((line["amount"] for line in latest_costing.result["lines"] if line["key"] == "production_cost"), None)
         found.append(schemas.SimilarProduct(
             style=schemas.StyleOut.model_validate(other), score=score, differences=differences,
-            revision=latest_costing.revision, landed_fc=latest_costing.landed_fc, production_cost=production))
+            revision=latest_costing.revision, landed_fc=latest_costing.landed_fc, production_cost=production,
+            similar=score >= settings.min_score))
     found.sort(key=lambda f: -f.score)
-    return found[:limit]
+    return found[:settings.limit]
+
+
+# Shade choice in the product data -> shade master code; classification -> process template colour type.
+SHADE_CODES = {"White (Bleached)": "WHITE", "Light Shade": "LIGHT", "Medium Shade": "MEDIUM", "Dark Shade": "DARK",
+               "Extra Dark Shade": "EXTRA_DARK"}
+TEMPLATE_TYPES = {"AOP (All Over Print)": "AOP", "Printed Rib": "AOP", "Engineered Print": "AOP",
+                  "Yarn Dyed Stripe": "Stripe", "Yarn Dyed Check": "Stripe"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.split(r"[^a-z0-9]+", text.lower()) if len(w) > 2}
+
+
+def _quantity(text: str) -> float:
+    m = re.search(r"\d+(?:\.\d+)?", text or "")
+    return float(m.group()) if m else 1.0
+
+
+def new_product_costing(db: Session, style: models.Style) -> schemas.RepriceOut:
+    """A first costing sheet for a product with no similar existing one, priced from the masters: one fabric line
+    per fabric (with its shade rate or process template), the CPM of the product category, a trim line per trim
+    and component (at the trims master's rate where one matches) and the customer's commercial terms. Consumption,
+    SAM and anything the masters do not hold are left for the user, and listed."""
+    from .product_data import ProductData
+    pd = ProductData.model_validate(style.product_data or {})
+    notes: list[str] = []
+    templates = db.scalars(select(models.ProcessTemplate)).all()
+
+    fabrics = []
+    for g in pd.garments:
+        lines = [l for l in pd.fabric_lines if l.garment == g.name] or [None]
+        for l in lines:
+            part = l.part if l else "Main fabric"
+            text = (f"{g.name} {part} – {l.composition} {l.construction} {l.gsm and l.gsm + ' GSM'} {l.colour_name}" if l
+                    else f"{g.name} – {g.fabric_composition} {g.fabric_construction} {g.gsm and g.gsm + ' GSM'} {g.colour}")
+            line = schemas.FabricLine(description=re.sub(r"\s+", " ", text).strip(" –"), component=part,
+                                      consumption_kg=0, rate_per_kg=0)
+            if g.fabric_classification == "Solid Dyed" and g.shade in SHADE_CODES:
+                line.shade_code, line.base_rate_per_kg = SHADE_CODES[g.shade], 0
+            elif g.fabric_classification in TEMPLATE_TYPES:
+                kind = TEMPLATE_TYPES[g.fabric_classification]
+                wanted = _words(" ".join(g.finishes)) | _words(g.aop_ground_colour)
+                options = [t for t in templates if t.color_type == kind]
+                if options:
+                    best = max(options, key=lambda t: len(_words(t.name) & wanted))
+                    line.process_template_id = best.id
+            fabrics.append(line)
+    if fabrics:
+        notes.append(f"Fabrics: {len(fabrics)} line(s) from the product data, with shade rates from the shade master "
+                     "and process templates for prints and yarn dyes; enter the consumption and base rate "
+                     "(Calculate works the rate out from the yarn price and process template)")
+
+    cpm = cpm_id = None
+    wanted = " ".join([pd.pack_type, *(g.product_category for g in pd.garments)]).upper()
+    for rate in sorted({r.product_category for r in db.scalars(select(models.CpmRate))}, key=len, reverse=True):
+        if rate.upper() in wanted:
+            row = latest(db, models.CpmRate, product_category=rate)
+            cpm, cpm_id = row.cpm, row.id
+            notes.append(f"CPM: {rate} {row.cpm} from the CPM master")
+            break
+    else:
+        notes.append("CPM: no CPM master rate for this product category; enter it")
+
+    trims_master = {}
+    for t in db.scalars(select(models.Trim).order_by(models.Trim.version)):
+        trims_master[t.code] = t  # latest version of each code
+    trims, unpriced = [], []
+    for g in pd.garments:
+        wanted_items = [(c.item, c.quantity) for c in g.components if c.kind in ("Trim", "Embellishment", "Label", "")]
+        wanted_items += [(t, "") for t in g.trims if not any(t.lower() in i.lower() for i, _ in wanted_items)]
+        for item, qty in wanted_items:
+            match = max(trims_master.values(), default=None,
+                        key=lambda t: len(_words(item) & _words(f"{t.group} {t.description}")))
+            if match and _words(item) & _words(f"{match.group} {match.description}"):
+                trims.append(schemas.MaterialLine(description=f"{g.name} {item} ({match.code})", consumption=_quantity(qty),
+                                                  rate=match.rate, wastage_pct=match.wastage_pct, trim_id=match.id))
+            else:
+                trims.append(schemas.MaterialLine(description=f"{g.name} {item}", consumption=_quantity(qty), rate=0))
+                unpriced.append(item)
+    if trims:
+        notes.append(f"Trims: {len(trims) - len(unpriced)} of {len(trims)} priced from the trims master"
+                     + (f"; enter the rate for {', '.join(sorted(set(unpriced)))}" if unpriced else ""))
+
+    terms = latest(db, models.CommercialTerms, customer_id=style.customer_id)
+    notes.append(f"Commercial terms: {style.customer.code} v{terms.version}" if terms
+                 else "Commercial terms: none in the master for this customer")
+    if any(g.fabric_classification == "AOP (All Over Print)" or g.embellishments for g in pd.garments):
+        notes.append("Print, embroidery and applique costs: enter them (not in the masters yet)")
+    notes.append("SAM or operations: enter them, or fill them from the block")
+    inputs = schemas.CostingInput(fabrics=fabrics, trims=trims, cpm=cpm or 0, cpm_rate_id=cpm_id,
+                                  terms_id=terms.id if terms else None)
+    return schemas.RepriceOut(inputs=inputs, changes=notes)
 
 
 def reprice(db: Session, style: models.Style, inp: schemas.CostingInput) -> schemas.RepriceOut:
@@ -103,6 +206,16 @@ def reprice(db: Session, style: models.Style, inp: schemas.CostingInput) -> sche
     if data.terms is None and current_terms and data.terms_id != current_terms.id:
         changes.append(f"Commercial terms: {style.customer.code} v{current_terms.version}")
         data.terms_id = current_terms.id
+    # A costing taken from another product uses this product's shade (e.g. the base was dark, this one medium).
+    from .product_data import ProductData
+    pd = ProductData.model_validate(style.product_data or {})
+    shades = {SHADE_CODES[g.shade] for g in pd.garments if g.fabric_classification == "Solid Dyed" and g.shade in SHADE_CODES}
+    if len(shades) == 1:
+        shade = shades.pop()
+        for f in data.fabrics:
+            if f.shade_code and f.shade_code != shade:
+                changes.append(f"Shade of {f.description or 'fabric'}: {f.shade_code} → {shade} (this product's shade)")
+                f.shade_code = shade
     if any(f.shade_code for f in data.fabrics):
         changes.append("Shade rates: always the current master rates")
     if any(not f.shade_code for f in data.fabrics):

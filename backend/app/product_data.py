@@ -470,38 +470,41 @@ def _norm(value) -> str:
     return re.sub(r"[^a-z0-9%]+", " ", str(value).lower()).strip()
 
 
-def _same(key: str, a, b) -> bool:
+def _same(key: str, a, b, gsm_tolerance: float = GSM_TOLERANCE) -> bool:
     if key == "gsm":  # ranges match when they come within the tolerance of each other
         ra, rb = gsm_range(a), gsm_range(b)
-        return bool(ra and rb) and ra[0] - GSM_TOLERANCE <= rb[1] and rb[0] - GSM_TOLERANCE <= ra[1]
+        return bool(ra and rb) and ra[0] - gsm_tolerance <= rb[1] and rb[0] - gsm_tolerance <= ra[1]
     if isinstance(a, list):
         return sorted(map(_norm, a)) == sorted(map(_norm, b))
     return _norm(a) == _norm(b)
 
 
-def _garment_score(a: Garment, b: Garment) -> tuple[int, int, list[str]]:
+def _garment_score(a: Garment, b: Garment, criteria=GARMENT_CRITERIA,
+                   gsm_tolerance: float = GSM_TOLERANCE) -> tuple[int, int, list[str]]:
     """Criteria compared (those the new garment has), criteria matched, and the differing ones."""
     compared = matched = 0
     differs = []
-    for key in GARMENT_CRITERIA:
+    for key in criteria:
         mine = getattr(a, key)
         if mine in ("", None, []) and key != "embellishments":
             continue
         compared += 1
-        if _same(key, mine, getattr(b, key)):
+        if _same(key, mine, getattr(b, key), gsm_tolerance):
             matched += 1
         else:
             differs.append(key)
     return compared, matched, differs
 
 
-def similarity(new: ProductData, old: ProductData) -> tuple[float, list[str]]:
+def similarity(new: ProductData, old: ProductData, criteria=GARMENT_CRITERIA, gsm_tolerance: float = GSM_TOLERANCE,
+               pack_type: bool = True) -> tuple[float, list[str]]:
     """Share of matching criteria (0-1) and a readable list of differences.
 
     The pack type counts as one criterion; each new garment is paired with the best unused old garment."""
     compared = matched = 0
     differences = []
-    if new.pack_type:
+    score = lambda g, o: _garment_score(g, o, criteria, gsm_tolerance)  # noqa: E731
+    if pack_type and new.pack_type:
         compared += 1
         if _same("pack_type", new.pack_type, old.pack_type):
             matched += 1
@@ -511,13 +514,13 @@ def similarity(new: ProductData, old: ProductData) -> tuple[float, list[str]]:
     for i, g in enumerate(new.garments, start=1):
         label = g.name or f"Garment {i}"
         if not unused:
-            c, _, _ = _garment_score(g, Garment())
+            c, _, _ = score(g, Garment())
             compared += max(c, 1)
             differences.append(f"{label}: no matching garment")
             continue
-        best = max(unused, key=lambda o: _garment_score(g, o)[1])
+        best = max(unused, key=lambda o: score(g, o)[1])
         unused.remove(best)
-        c, m, differs = _garment_score(g, best)
+        c, m, differs = score(g, best)
         compared += c
         matched += m
         differences += [f"{label}: {key.replace('_', ' ')} {getattr(best, key) or 'none'}" for key in differs]

@@ -8,6 +8,7 @@ import CustomersPage from "./pages/CustomersPage";
 import {
   CpmPage, CurrencyRatesPage, FabricProcessesPage, ShadeRatesPage, TrimsPage, YarnPricesPage,
 } from "./pages/MastersPage";
+import MatchingPage from "./pages/MatchingPage";
 import PrintPage from "./pages/PrintPage";
 import SignInPage from "./pages/SignInPage";
 import StylePage from "./pages/StylePage";
@@ -45,8 +46,9 @@ export default function App() {
             <NavLink to="/styles">Inquiries</NavLink>
             <NavLink to="/compare">Compare</NavLink>
           </nav>
-          {/* <nav className="nav-group">
+          <nav className="nav-group">
             <div className="nav-label">Master data</div>
+            <NavLink to="/masters/matching">Matching criteria</NavLink>
             <NavLink to="/masters/blocks">Block master</NavLink>
             <NavLink to="/masters/customers">Customers &amp; terms</NavLink>
             <NavLink to="/masters/yarn">Yarn prices</NavLink>
@@ -56,7 +58,7 @@ export default function App() {
             <NavLink to="/masters/cpm">Cost per minute</NavLink>
             <NavLink to="/masters/shades">Shade rates</NavLink>
             <NavLink to="/masters/currencies">Currency rates</NavLink>
-          </nav> */}
+          </nav>
           {context.user.role === "admin" && (
             <nav className="nav-group">
               <div className="nav-label">Admin</div>
@@ -86,6 +88,7 @@ export default function App() {
             <Route path="/masters/templates" element={<TemplatesPage />} />
             <Route path="/masters/trims" element={<TrimsPage />} />
             <Route path="/masters/cpm" element={<CpmPage />} />
+            <Route path="/masters/matching" element={<MatchingPage />} />
             {context.user.role === "admin" && <Route path="/admin/users" element={<UsersPage />} />}
             <Route path="*" element={<Navigate to="/styles" replace />} />
           </Routes>

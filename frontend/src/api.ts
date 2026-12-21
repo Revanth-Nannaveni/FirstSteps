@@ -419,7 +419,11 @@ export type StyleUpdate = Partial<Pick<Style, keyof StyleFlags | "inquiry_date" 
 
 export interface SimilarProduct {
   style: Style; score: number; differences: string[]; revision: number | null; landed_fc: number | null; production_cost: number | null;
+  /** Reaches the minimum match of the matching settings. */
+  similar: boolean;
 }
+/** How similar products are found: garment fields compared, pack type, GSM tolerance, minimum match (0-1). */
+export interface MatchingSettings { criteria: string[]; pack_type: boolean; gsm_tolerance: number; min_score: number; limit: number }
 
 export interface StyleDocument { id: number; kind: string; filename: string; uploaded_at?: string }
 
@@ -598,6 +602,11 @@ export const api = {
   extract: (styleId: number, documentIds: number[] = []) =>
     send<TechPackExtract>("POST", `/styles/${styleId}/extract`, { document_ids: documentIds }),
   similar: (styleId: number) => get<SimilarProduct[]>(`/styles/${styleId}/similar`),
+  /** A first costing sheet for a new product, prepared from the product data and priced from the masters. */
+  newProductCosting: (styleId: number) =>
+    send<{ inputs: CostingInput; changes: string[] }>("POST", `/styles/${styleId}/costings/new-product`, {}),
+  matchingSettings: () => get<MatchingSettings>("/matching-settings"),
+  setMatchingSettings: (body: MatchingSettings) => send<MatchingSettings>("PUT", "/matching-settings", body),
   productDataOptions: () => get<ProductDataOptions>("/product-data/options"),
   setStatus: (styleId: number, revision: number, status: Exclude<CostingStatus, "draft">, note = "") =>
     send<Costing>("PATCH", `/styles/${styleId}/costings/${revision}`, { status, note }),

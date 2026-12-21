@@ -100,3 +100,58 @@ def test_block_images(client, tmp_path, monkeypatch):
     bad = client.post(f"/api/blocks/{block['id']}/images", files={"file": ("x.exe", b"MZ", "application/x-msdownload")},
                       headers=as_user("admin"))
     assert bad.status_code == 422
+
+
+def test_matching_settings_decide_what_counts_as_similar(client):
+    """The admin sets the criteria, GSM tolerance and minimum match; below the minimum a product is not similar."""
+    _with_product_data(client, [BODYSUIT | {"fabric_construction": "Interlock", "shade": "Dark Shade", "gsm": 200}])
+    new = _with_product_data(client, [BODYSUIT], costed=False)
+    settings = client.get("/api/matching-settings").json()
+    assert settings["min_score"] == 0.7 and settings["gsm_tolerance"] == 10
+    found = client.get(f"/api/styles/{new['id']}/similar").json()[0]
+    assert found["score"] == pytest.approx(0.8) and found["similar"] is True  # 8 of 10: construction, shade differ
+    assert client.put("/api/matching-settings", json=settings | {"min_score": 0.9}).status_code == 403  # admin only
+    admin = as_user("admin")
+    assert client.put("/api/matching-settings", json=settings | {"min_score": 0.9}, headers=admin).status_code == 200
+    assert client.get(f"/api/styles/{new['id']}/similar").json()[0]["similar"] is False
+    # Only category and GSM compared, GSM within 5: 190 vs 200 no longer counts as the same.
+    narrow = settings | {"criteria": ["product_category", "gsm"], "pack_type": False, "gsm_tolerance": 5, "min_score": 0.9}
+    client.put("/api/matching-settings", json=narrow, headers=admin)
+    found = client.get(f"/api/styles/{new['id']}/similar").json()[0]
+    assert found["score"] == 0.5 and found["differences"] == ["BS1: gsm 200"]
+    assert client.put("/api/matching-settings", json=settings | {"criteria": ["colour_of_sky"]}, headers=admin).status_code == 422
+
+
+def test_new_product_costing_sheet_is_priced_from_the_masters(client):
+    """No similar product: fabrics with their shade, the category's CPM, trims at master rates, customer terms."""
+    admin = as_user("admin")
+    client.post("/api/trims", json={"code": "SNAP-1", "group": "Snaps", "description": "Ring snap", "rate": 1.5,
+                                    "wastage_pct": 2}, headers=admin)
+    garment = BODYSUIT | {"trims": ["Ring Snap"], "components": [{"kind": "Trim", "item": "Woven badge", "quantity": "2"}]}
+    style = _with_product_data(client, [garment], costed=False)
+    client.patch(f"/api/styles/{style['id']}", json={"product_data": {
+        "pack_type": "3pk Bodysuit", "garments": [garment],
+        "fabric_lines": [{"garment": "BS1", "part": "Body", "composition": "100% Cotton", "construction": "1x1 Rib", "gsm": "190"},
+                         {"garment": "BS1", "part": "Binding", "composition": "95% Cotton 5% Elastane"}]}})
+    r = client.post(f"/api/styles/{style['id']}/costings/new-product")
+    assert r.status_code == 200, r.text
+    inputs, notes = r.json()["inputs"], r.json()["changes"]
+    assert [f["component"] for f in inputs["fabrics"]] == ["Body", "Binding"]
+    assert {f["shade_code"] for f in inputs["fabrics"]} == {"LIGHT"}  # light shade: dyeing rate from the shade master
+    assert inputs["cpm"] == 3.35 and inputs["terms_id"]  # BODYSUIT CPM from the seeded master
+    snap = next(t for t in inputs["trims"] if "Ring Snap" in t["description"])
+    assert (snap["rate"], snap["wastage_pct"], snap["consumption"]) == (1.5, 2, 1)
+    badge = next(t for t in inputs["trims"] if "Woven badge" in t["description"])
+    assert (badge["rate"], badge["consumption"]) == (0, 2)
+    assert any("enter the rate for Woven badge" in n for n in notes)
+    assert client.post(f"/api/styles/{style['id']}/costings/preview", json=inputs).status_code == 200
+
+
+def test_costing_taken_from_a_base_uses_this_products_shade(client):
+    medium = BODYSUIT | {"shade": "Medium Shade"}
+    style = _with_product_data(client, [medium], costed=False)
+    inputs = _hm_inputs(quoted_price_fc=None)
+    inputs["fabrics"][0] |= {"shade_code": "DARK", "base_rate_per_kg": 300}
+    r = client.post(f"/api/styles/{style['id']}/costings/reprice", json=inputs).json()
+    assert r["inputs"]["fabrics"][0]["shade_code"] == "MEDIUM"
+    assert any("DARK → MEDIUM" in c for c in r["changes"])

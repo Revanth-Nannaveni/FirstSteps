@@ -462,6 +462,17 @@ class SimilarProduct(BaseModel):
     revision: int | None
     landed_fc: float | None
     production_cost: float | None
+    similar: bool = True  # the match reaches the minimum score in the matching settings
+
+
+class MatchingSettings(BaseModel):
+    """How existing products are matched ("Look for similar product, matching criteria to set")."""
+    criteria: list[str] = ["product_category", "fabric_construction", "fabric_composition", "gsm",
+                           "fabric_classification", "shade", "embellishments", "neck", "opening"]
+    pack_type: bool = True  # the pack type counts as a criterion too
+    gsm_tolerance: float = Field(10, ge=0)  # GSM within this many grams counts as the same
+    min_score: float = Field(0.7, ge=0, le=1)  # the share of criteria that must match to count as similar
+    limit: int = Field(5, ge=1, le=20)  # how many of the closest products to show
 
 
 class ExtractRequest(BaseModel):

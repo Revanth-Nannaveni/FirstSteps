@@ -258,6 +258,13 @@ class Style(Base):
         return missing_fields(ProductData.model_validate(self.product_data or {}))
 
 
+class AppSetting(Base):
+    """Settings the admin changes in the app, by key (e.g. "matching": the similar-product criteria)."""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
+
+
 class StyleDocument(Base):
     __tablename__ = "style_documents"
     id: Mapped[int] = mapped_column(primary_key=True)

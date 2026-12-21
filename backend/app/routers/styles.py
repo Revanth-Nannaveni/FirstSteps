@@ -257,6 +257,15 @@ def preview_costing(style_id: int, body: schemas.CostingInput, db: Session = Dep
         raise HTTPException(422, str(e))
 
 
+@router.post("/{style_id}/costings/new-product", response_model=schemas.RepriceOut)
+def new_product_costing(style_id: int, db: Session = Depends(get_db), user: models.User = Depends(current_user)):
+    """A first costing sheet for a new product (no similar existing one), priced from the masters. Not saved."""
+    style = _style(db, style_id, user)
+    if not style.product_data:
+        raise HTTPException(422, "save the product data first")
+    return services.new_product_costing(db, style)
+
+
 @router.post("/{style_id}/costings/reprice", response_model=schemas.RepriceOut)
 def reprice_costing(style_id: int, body: schemas.CostingInput, db: Session = Depends(get_db),
                     user: models.User = Depends(current_user)):
