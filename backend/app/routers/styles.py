@@ -1,5 +1,7 @@
+import logging
 import os
 import re
+import threading
 import zipfile
 from datetime import datetime
 from functools import lru_cache
@@ -18,6 +20,7 @@ from ..auth import current_user, require_customer
 from ..db import BACKEND_DIR, get_db
 from ..product_data import ProductData
 
+log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/styles", tags=["styles and costing"])
 
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", BACKEND_DIR / "data" / "uploads"))
@@ -90,6 +93,8 @@ def update_style(style_id: int, body: schemas.StyleUpdate, db: Session = Depends
         changes["product_draft"] = {**draft.model_dump(), "saved_at": datetime.now().isoformat(timespec="seconds")}
     if changes.get("product_data") is not None:
         changes["product_draft"] = None  # saved: the draft has served its purpose
+    if "product_draft" in changes and changes["product_draft"] is None and (style.reading or {}).get("status") != "running":
+        changes["reading"] = None  # saved or discarded: that reading is dealt with
     for key, value in changes.items():
         setattr(style, key, value)
     db.commit()
@@ -111,27 +116,85 @@ def similar_products(style_id: int, db: Session = Depends(get_db), user: models.
     return services.similar_products(db, style, user)
 
 
-@router.post("/{style_id}/extract", response_model=extraction.TechPackExtract)
-def extract_product_data(style_id: int, body: schemas.ExtractRequest, db: Session = Depends(get_db),
-                         user: models.User = Depends(current_user)):
-    """Read the product data from the style's tech pack with AI. Returns a proposal; nothing is saved."""
-    _style(db, style_id, user)
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _reading_out(style: models.Style) -> schemas.ReadingOut:
+    r = style.reading
+    if not r:
+        return schemas.ReadingOut()
+    end = datetime.fromisoformat(r["finished_at"]) if r.get("finished_at") else datetime.now()
+    return schemas.ReadingOut(status=r["status"], finished_at=r.get("finished_at"), error=r.get("error", ""),
+                              seconds=max(0, int((end - datetime.fromisoformat(r["started_at"])).total_seconds())))
+
+
+def _in_background(work, *args) -> threading.Thread:
+    """Run outside the request. Kept separate so tests can run it at once."""
+    thread = threading.Thread(target=work, args=args, daemon=True)
+    thread.start()
+    return thread
+
+
+def _read_tech_pack(bind, style_id: int, started_at: str, paths: list[Path]) -> None:
+    """The AI reading itself. Keeps the result as the style's draft, or the reason it failed."""
+    draft, error = None, ""
+    try:
+        result = extraction.extract(paths)
+        draft = {"product_data": result.product_data.model_dump(),
+                 "read": result.model_dump(exclude={"product_data"}), "saved_at": _now()}
+    except extraction.ExtractionError as e:
+        error = str(e)
+    except Exception:  # noqa: BLE001 - nobody is waiting on this thread: the reason must reach the screen
+        log.exception("reading the tech pack of style %s failed", style_id)
+        error = "the reading stopped unexpectedly; try again (details are in the server log)"
+    with Session(bind) as db:
+        style = db.get(models.Style, style_id)
+        if style is None or (style.reading or {}).get("started_at") != started_at:
+            return  # deleted, or replaced by a newer reading
+        if draft:
+            style.product_draft = draft
+        style.reading = {"status": "done" if draft else "failed", "started_at": started_at, "finished_at": _now(),
+                         "error": error}
+        db.commit()
+
+
+def stop_interrupted_readings(bind) -> None:
+    """At startup: a reading still marked as running ended with the previous server process."""
+    with Session(bind) as db:
+        for style in db.scalars(select(models.Style).where(models.Style.reading.is_not(None))):
+            if (style.reading or {}).get("status") == "running":
+                style.reading = {**style.reading, "status": "failed", "finished_at": _now(),
+                                 "error": "the server was restarted during the reading; read the tech pack again"}
+        db.commit()
+
+
+@router.post("/{style_id}/extract", response_model=schemas.ReadingOut, status_code=202)
+def start_reading(style_id: int, body: schemas.ExtractRequest, db: Session = Depends(get_db),
+                  user: models.User = Depends(current_user)):
+    """Start reading the product data from the style's tech pack with AI, and return at once: a large deck takes
+    minutes, longer than browsers and proxies wait. Follow it with GET; the result becomes the style's draft."""
+    style = _style(db, style_id, user)
+    if (style.reading or {}).get("status") == "running":
+        return _reading_out(style)
     docs = db.scalars(select(models.StyleDocument).filter_by(style_id=style_id)).all()
     if body.document_ids:
         docs = [d for d in docs if d.id in body.document_ids]
     else:
         docs = [d for d in docs if d.kind in ("techpack", "design", "artwork")]
-    try:
-        result = extraction.extract([Path(d.stored_path) for d in docs])
-    except extraction.ExtractionError as e:
-        raise HTTPException(422, str(e))
-    # Keep the reading as a draft, so it is not lost if the page is left before saving.
-    style = _style(db, style_id, user)
-    style.product_draft = {"product_data": result.product_data.model_dump(),
-                           "read": result.model_dump(exclude={"product_data"}),
-                           "saved_at": datetime.now().isoformat(timespec="seconds")}
+    if not docs:
+        raise HTTPException(422, "upload the tech pack first")
+    started_at = datetime.now().isoformat()
+    style.reading = {"status": "running", "started_at": started_at, "finished_at": None, "error": ""}
     db.commit()
-    return result
+    out = _reading_out(style)
+    _in_background(_read_tech_pack, db.get_bind(), style_id, started_at, [Path(d.stored_path) for d in docs])
+    return out
+
+
+@router.get("/{style_id}/extract", response_model=schemas.ReadingOut)
+def reading_status(style_id: int, db: Session = Depends(get_db), user: models.User = Depends(current_user)):
+    return _reading_out(_style(db, style_id, user))
 
 
 @router.post("/{style_id}/clone", response_model=schemas.StyleOut, status_code=201)

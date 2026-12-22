@@ -449,6 +449,10 @@ const YARN_DYED = ["Yarn Dyed Stripe", "Yarn Dyed Check"];
 /** Fields that must use a listed value (they select rates); the server's list wins once loaded. */
 const STRICT_DEFAULT = ["fabric_classification", "shade", "stripe_repeat"];
 
+/** How often the form asks how a running reading is going. */
+const POLL_MS = 3000;
+const duration = (s: number) => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`);
+
 /** Saved data from before a field existed loads with that field blank. */
 function complete(data: ProductData): ProductData {
   return {
@@ -485,6 +489,9 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);  // "Uploading 2 of 5…", "Reading…"
+  const following = useRef(0);  // which watch on a reading is the current one
+  const latest = useRef(data);
+  latest.current = data;
   const opts: ProductDataOptions = options.data ?? {};
   const dirty = JSON.stringify(data) !== savedJson;
   const techPacks = (docs.data ?? []).filter((d) => READ_KINDS.includes(d.kind));
@@ -493,7 +500,8 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
   // when the page is left or the browser closed before saving.
   useEffect(() => {
     const json = JSON.stringify(data);
-    if (!dirty || json === draftJson.current) return;
+    // Not during a reading: its result becomes the draft, and an edit saved late would overwrite it.
+    if (!dirty || busy || json === draftJson.current) return;
     const timer = setTimeout(async () => {
       try {
         const updated = await api.updateStyle(style.id, { product_draft: { product_data: data, read } });
@@ -504,7 +512,7 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
       }
     }, 1500);
     return () => clearTimeout(timer);
-  }, [data, dirty, read, style.id]);
+  }, [data, dirty, busy, read, style.id]);
 
   /** Upload files (or a folder's files) as tech pack documents. Returns false if any failed. */
   async function upload(files: File[]): Promise<boolean> {
@@ -537,24 +545,87 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
   /** The one read action: upload any files chosen, then let AI read every uploaded tech pack file. */
   async function readTechPack(files: File[] = []) {
     if (files.length && !(await upload(files))) return;
-    setBusy("Reading the tech pack… this takes about a minute.");
+    setBusy("Reading the tech pack…");
     setError(null);
     setStatus(null);
     try {
-      const result = await api.extract(style.id);
-      const next = complete({ ...result.product_data, garments: result.product_data.garments.length ? result.product_data.garments : data.garments });
-      const { product_data: _, ...about } = result;
-      setRead(about);
-      setData(next);
-      draftJson.current = "";  // the server kept the raw reading; keep the completed form as the draft too
-      setRestored(false);
-      setOpen(0);
+      await api.startReading(style.id);
     } catch (e) {
-      setError((e as Error).message);
-    } finally {
       setBusy(null);
+      setError((e as Error).message);
+      return;
+    }
+    await followReading();
+  }
+
+  /** Watch the reading on the server until it ends, then show its result. */
+  async function followReading() {
+    const turn = ++following.current;
+    const current = () => turn === following.current;  // false once the form is left or another reading is followed
+    for (let failures = 0; ;) {
+      try {
+        const reading = await api.reading(style.id);
+        if (!current()) return;
+        failures = 0;
+        if (reading.status === "running") {
+          setBusy(`Reading the tech pack… ${duration(reading.seconds)} so far. Large decks take 3 minutes or more; you can leave this page meanwhile.`);
+        } else {
+          if (reading.status === "done") {
+            const updated = await api.style(style.id);
+            if (!current()) return;
+            showDraft(updated);
+          } else if (reading.status === "failed") {
+            setError(`The tech pack could not be read: ${reading.error}`);
+          }
+          setBusy(null);
+          return;
+        }
+      } catch (e) {
+        if (!current()) return;
+        if (++failures > 40) {
+          setBusy(null);
+          setError(`Lost contact with the server (${(e as Error).message}). Reload the page to see whether the reading finished.`);
+          return;
+        }
+        setBusy("Reading the tech pack… no answer from the server, trying again.");
+      }
+      await new Promise((done) => setTimeout(done, POLL_MS));
+      if (!current()) return;
     }
   }
+
+  /** Put the reading the server kept as this style's draft on the form. */
+  function showDraft(updated: Style) {
+    const kept = updated.product_draft;
+    if (!kept) return;
+    const next = complete({ ...kept.product_data, garments: kept.product_data.garments.length ? kept.product_data.garments : latest.current.garments });
+    draftJson.current = kept.product_data.garments.length ? JSON.stringify(next) : "";
+    setData(next);
+    setRead(kept.read);
+    setDraftAt(kept.saved_at ?? null);
+    setRestored(false);
+    setOpen(0);
+    onSaved(updated);
+  }
+
+  // On opening the form: carry on watching a reading that is still running, and show one that ended (or failed)
+  // while the form was closed.
+  useEffect(() => {
+    const turn = ++following.current;
+    api.reading(style.id).then(async (reading) => {
+      if (turn !== following.current) return;
+      if (reading.status === "running") {
+        await followReading();
+      } else if (reading.status === "failed") {
+        setError(`The tech pack could not be read: ${reading.error}`);
+      } else if (reading.status === "done") {
+        const updated = await api.style(style.id);
+        if (turn === following.current && updated.product_draft?.saved_at !== style.product_draft?.saved_at) showDraft(updated);
+      }
+    }).catch(() => { /* the form still works; reading again reports real failures */ });
+    return () => { following.current++; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per style
+  }, [style.id]);
 
   async function discardDraft() {
     if (!window.confirm("Discard the unsaved analysis and go back to the last saved product data?")) return;

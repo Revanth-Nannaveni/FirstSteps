@@ -8,6 +8,7 @@ from PIL import Image
 
 from app import documents, extraction
 from app.product_data import FabricLine, Garment, ProductData
+from app.routers import styles
 
 from .test_api import _hm_style, client  # noqa: F401  (client is a fixture)
 
@@ -16,6 +17,29 @@ from .test_api import _hm_style, client  # noqa: F401  (client is a fixture)
 def no_second_look(monkeypatch):
     """The per-page look that places each garment's picture exactly is a real AI call: off unless a test sets it."""
     monkeypatch.setattr(extraction, "call_locate", lambda page, garments: {})
+
+
+@pytest.fixture(autouse=True)
+def read_at_once(monkeypatch):
+    """Readings run in a thread; in tests they finish within the request unless a test wants the thread."""
+    monkeypatch.setattr(styles, "_in_background", lambda work, *args: work(*args))
+
+
+def _read(client, style_id, **body) -> dict:
+    """Read the tech pack and return the reading in one dict, as the screen shows it."""
+    r = client.post(f"/api/styles/{style_id}/extract", json=body)
+    assert r.status_code == 202, r.text
+    status = client.get(f"/api/styles/{style_id}/extract").json()
+    assert status["status"] == "done", status
+    draft = client.get(f"/api/styles/{style_id}").json()["product_draft"]
+    return {**draft["read"], "product_data": draft["product_data"]}
+
+
+def _read_error(client, style_id, **body) -> str:
+    assert client.post(f"/api/styles/{style_id}/extract", json=body).status_code == 202
+    status = client.get(f"/api/styles/{style_id}/extract").json()
+    assert status["status"] == "failed"
+    return status["error"]
 
 
 def _canned(content):
@@ -53,9 +77,7 @@ def test_extract_reads_uploaded_tech_pack(client, monkeypatch):
     style = _hm_style(client)
     _upload(client, style["id"])
     _upload(client, style["id"], name="measurements.pdf", kind="measurements", data=b"%PDF-1.4")
-    r = client.post(f"/api/styles/{style['id']}/extract", json={})
-    assert r.status_code == 200, r.text
-    data = r.json()
+    data = _read(client, style["id"])
     # Only the tech pack is sent (measurement specs are not product data), as a base64 image.
     blocks = _canned.content
     assert [b["type"] for b in blocks] == ["text", "image", "text"]  # each picture is labelled "[Picture N: ...]"
@@ -83,11 +105,9 @@ def test_extract_needs_a_readable_document(client, monkeypatch):
     r = client.post(f"/api/styles/{style['id']}/extract", json={})
     assert r.status_code == 422 and "upload the tech pack" in r.json()["detail"]
     doc = _upload(client, style["id"], name="techpack.dwg", data=b"CAD")
-    r = client.post(f"/api/styles/{style['id']}/extract", json={"document_ids": [doc["id"]]})
-    assert r.status_code == 422 and "can't be read" in r.json()["detail"]
+    assert "can't be read" in _read_error(client, style["id"], document_ids=[doc["id"]])
     doc = _upload(client, style["id"], name="broken.pdf", data=b"not a pdf")
-    r = client.post(f"/api/styles/{style['id']}/extract", json={"document_ids": [doc["id"]]})
-    assert r.status_code == 422 and "not a readable PDF" in r.json()["detail"]
+    assert "not a readable PDF" in _read_error(client, style["id"], document_ids=[doc["id"]])
 
 
 def test_extract_reports_missing_api_key(client, monkeypatch):
@@ -95,9 +115,8 @@ def test_extract_reports_missing_api_key(client, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     style = _hm_style(client)
     _upload(client, style["id"])
-    r = client.post(f"/api/styles/{style['id']}/extract", json={})
-    assert r.status_code == 422
-    assert "not configured" in r.json()["detail"] or "API key" in r.json()["detail"]
+    error = _read_error(client, style["id"])
+    assert "not configured" in error or "API key" in error
 
 
 def test_flat_model_output_converts_numbers():
@@ -179,7 +198,7 @@ def test_pages_are_numbered_and_garment_pictures_cut_out(client, monkeypatch):
     page = io.BytesIO()
     Image.new("RGB", (400, 300), "white").save(page, "PNG")
     _upload(client, style["id"], data=page.getvalue())
-    data = client.post(f"/api/styles/{style['id']}/extract", json={}).json()
+    data = _read(client, style["id"])
     bs1, bs5 = data["product_data"]["garments"]
     assert (bs1["picture"], bs1["picture_page"], bs1["picture_member"]) == ("Picture 1", 0, "")
     assert bs1["picture_source"].endswith("_techpack.png")
@@ -265,7 +284,8 @@ def test_reading_and_unsaved_edits_are_kept_as_a_draft_until_saved(client, monke
     read = extraction.TechPackExtract(pack_description="3PK", customer="H&M", uncertain=["G1: GSM"],
                                       product_data=ProductData(pack_type="Multipack", garments=[Garment(name="G1")]))
     monkeypatch.setattr(extraction, "extract", lambda paths: read)
-    assert client.post(f"/api/styles/{style['id']}/extract", json={}).status_code == 200
+    _upload(client, style["id"])
+    _read(client, style["id"])
     draft = client.get(f"/api/styles/{style['id']}").json()["product_draft"]
     assert draft["product_data"]["garments"][0]["name"] == "G1" and draft["read"]["uncertain"] == ["G1: GSM"]
     assert draft["saved_at"]
@@ -372,3 +392,52 @@ def test_second_look_boxes_are_matched_by_number():
     found = [{"number": 2, "box": "0,500,1000,1000"}, {"number": "1", "box": "0,0,1000,500"}, {"number": 9, "box": "1,1,2,2"}, "x"]
     assert extraction._boxes_by_name(found, [("BS1", "blue"), ("BS2", "")]) == {
         extraction._norm("BS1"): "0,0,1000,500", extraction._norm("BS2"): "0,500,1000,1000"}
+
+
+def test_reading_runs_in_the_background(client, monkeypatch):
+    """Starting a reading returns at once; its progress, result or failure is asked for separately."""
+    import threading
+    gate, threads = threading.Event(), []
+
+    def extract(paths):
+        assert gate.wait(10)
+        return extraction.TechPackExtract(pack_description="Deck", customer="Target", uncertain=[],
+                                          product_data=ProductData(garments=[Garment(name="Romper")]))
+
+    def background(work, *args):
+        threads.append(threading.Thread(target=work, args=args, daemon=True))
+        threads[-1].start()
+
+    monkeypatch.setattr(extraction, "extract", extract)
+    monkeypatch.setattr(styles, "_in_background", background)
+    style = _hm_style(client)
+    url = f"/api/styles/{style['id']}/extract"
+    assert client.get(url).json()["status"] == "none"
+    _upload(client, style["id"])
+    assert client.post(url, json={}).json()["status"] == "running"
+    assert client.post(url, json={}).json()["status"] == "running" and len(threads) == 1  # not started twice
+    assert client.get(url).json()["status"] == "running"
+    gate.set()
+    threads[0].join(10)
+    done = client.get(url).json()
+    assert (done["status"], done["error"]) == ("done", "") and done["finished_at"]
+    assert client.get(f"/api/styles/{style['id']}").json()["product_draft"]["product_data"]["garments"][0]["name"] == "Romper"
+    client.patch(f"/api/styles/{style['id']}", json={"product_draft": None})
+    assert client.get(url).json()["status"] == "none"
+
+
+def test_a_reading_that_breaks_or_is_cut_off_says_so(client, monkeypatch):
+    from app import db as app_db
+
+    def broken(paths):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(extraction, "extract", broken)
+    style = _hm_style(client)
+    _upload(client, style["id"])
+    assert "stopped unexpectedly" in _read_error(client, style["id"])
+    monkeypatch.setattr(styles, "_in_background", lambda work, *args: None)  # the server stops before it ends
+    client.post(f"/api/styles/{style['id']}/extract", json={})
+    styles.stop_interrupted_readings(app_db.engine)
+    status = client.get(f"/api/styles/{style['id']}/extract").json()
+    assert status["status"] == "failed" and "restarted" in status["error"]

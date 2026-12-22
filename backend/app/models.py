@@ -247,6 +247,9 @@ class Style(Base):
     # The latest AI reading and unsaved edits, kept until the product data is saved or the draft discarded:
     # {"product_data": {...}, "read": {customer, pack_description, uncertain, sources} | None, "saved_at": iso}.
     product_draft: Mapped[dict | None] = mapped_column(JSON)
+    # The latest AI reading, which runs in the background: {"status": "running" | "done" | "failed",
+    # "started_at": iso, "finished_at": iso | None, "error": str}. Its result goes to product_draft.
+    reading: Mapped[dict | None] = mapped_column(JSON)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     customer: Mapped[Customer] = relationship()

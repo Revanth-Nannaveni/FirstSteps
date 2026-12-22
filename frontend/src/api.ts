@@ -386,6 +386,8 @@ export interface ProductData {
 }
 export interface TechPackExtract { pack_description: string; customer: string; product_data: ProductData; uncertain: string[]; sources?: string[] }
 /** The latest AI reading and unsaved edits, kept on the server until the product data is saved. */
+/** How the latest AI reading of a style's tech pack is going. */
+export interface Reading { status: "none" | "running" | "done" | "failed"; seconds: number; finished_at: string | null; error: string }
 export interface ProductDraft { product_data: ProductData; read: Omit<TechPackExtract, "product_data"> | null; saved_at?: string }
 export const BLANK_FABRIC_LINE: TechPackFabricLine = {
   garment: "", part: "", fabric_code: "", composition: "", construction: "", gsm: "", colour_code: "", colour_name: "",
@@ -599,8 +601,9 @@ export const api = {
     send<Costing>("POST", `/styles/${styleId}/costings`, { inputs, note, change_reason }),
   reprice: (styleId: number, inputs: CostingInput) =>
     send<{ inputs: CostingInput; changes: string[] }>("POST", `/styles/${styleId}/costings/reprice`, inputs),
-  extract: (styleId: number, documentIds: number[] = []) =>
-    send<TechPackExtract>("POST", `/styles/${styleId}/extract`, { document_ids: documentIds }),
+  /** Start the AI reading; it runs on the server. Follow it with `reading`; the result is the style's product_draft. */
+  startReading: (styleId: number) => send<Reading>("POST", `/styles/${styleId}/extract`, {}),
+  reading: (styleId: number) => get<Reading>(`/styles/${styleId}/extract`),
   similar: (styleId: number) => get<SimilarProduct[]>(`/styles/${styleId}/similar`),
   /** A first costing sheet for a new product, prepared from the product data and priced from the masters. */
   newProductCosting: (styleId: number) =>

@@ -13,12 +13,13 @@ from .routers import blocks, compare, flow, masters, styles, users
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
     _add_new_columns()
+    styles.stop_interrupted_readings(engine)
     yield
 
 
 # Columns added after a database was first created: create_all makes new tables only, so add these to an
 # existing database (SQLite keeps the data; the new column starts empty).
-NEW_COLUMNS = {"styles": {"product_draft": "JSON"}}
+NEW_COLUMNS = {"styles": {"product_draft": "JSON", "reading": "JSON"}}
 
 
 def _add_new_columns() -> None:

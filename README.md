@@ -60,6 +60,10 @@ proposal for the form:
 - the header (customer style no., season, country of origin)
 - every fabric line (fabric code, composition, construction, GSM, colour, print reference and technique)
 
+The reading runs in the background on the server, as a large deck takes minutes: `POST /api/styles/{id}/extract`
+starts it, `GET` on the same address says how it is going, and the result is kept as the style's draft. Restarting the
+API stops a running reading; the screen then says to read again.
+
 Customers send many formats, so `backend/app/documents.py` converts each upload before the call:
 
 | Upload | Sent to the AI as |
