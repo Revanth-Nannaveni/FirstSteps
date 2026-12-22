@@ -333,6 +333,9 @@ The material may be tech pack pages, design artwork, buyer CADs, sample request 
 sheets, from any customer and in any layout, in any mix; combine what they say about the same style.
 
 Fill the schema from what the documents show. Rules:
+- A spreadsheet is given sheet by sheet ("[sheet NAME]"). Read all of them and combine what they say about each
+  style: one sheet may hold the header, another the BOM, fabrics, colourways or trims. A sheet of lookup or dropdown
+  lists only holds the possible choices, and is not product data.
 - Garments: one entry per garment in the pack, named exactly as the document labels it (e.g. "BS1", "TOP 1").
   A pack of sets (e.g. "3PK" of top + bottom outfits, pyjama sets, 2-piece sets): give every garment of the same
   outfit the same set_name ("Set 1", "Set 2"... or the document's own name for the set), and say how many units the
@@ -377,7 +380,8 @@ Fill the schema from what the documents show. Rules:
   part made of another fabric (rib cuffs, neck tape, placket). Leave quantity or size "" when not stated.
 - notes (per garment and for the pack): short instructions that change cost and fit nowhere else (e.g. "topstitch
   DTM", "need elastane adding to spec", "scale buttons to sample").
-- picture: each page or image is labelled "[Picture N: file, page P]". For every garment give the picture that
+- picture: each page, slide or image is labelled "[Picture N: file, page P]" (or "slide P", or for a spreadsheet
+  "picture K, sheet S, row R": it shows the product of that row). For every garment give the picture that
   shows it best, preferring a clear front view of that garment alone (a flat sketch, CAD or photo) over a page of
   text, as "Picture N"; picture_box = the area around that garment on the picture as "x0,y0,x1,y1" in thousandths
   of the picture's width and height from the top left (e.g. "60,120,480,610"), close around the garment and its
@@ -387,12 +391,12 @@ Fill the schema from what the documents show. Rules:
   written, ranges kept). When the document gives a part's fabric without a line, make a line for it.
 - Header: style_no, customer_season, country_of_origin (COO), department (e.g. Nightwear), gender_age (e.g. Baby
   Boys, 0-24M), size_range as printed; "" when not stated.
-- Every field must be present. Use "" for anything the document does not state. A blank is better than a guess:
-  blanks are asked of the user.
+- Leave out every field the document does not state (do not write "" or []), so a pack of many garments stays
+  short; always give each garment's name. A blank is better than a guess: blanks are asked of the user.
 - uncertain: list each field you filled by inference rather than reading it directly, as "<garment>: <field>".
 - pack_description: the document's own name for the pack (e.g. "BABY BOYS 3PK WAFFLE"); customer: the buyer / brand.
 
-Answer with ONE JSON object only, no text before or after it, in exactly this shape. Repeat the garment, component
+Answer with ONE JSON object only, no text before or after it, in this shape minus the blank fields. Repeat the garment, component
 and fabric line objects as many times as needed (or leave the list empty); every value is a string or a list of
 strings:
 """ + TEMPLATE + """
@@ -418,7 +422,7 @@ def call_model(content: list[dict]) -> TechPackExtract:
         client = anthropic.Anthropic()
         with client.beta.messages.stream(
             model=MODEL,
-            max_tokens=32000,
+            max_tokens=128_000,  # the model's limit: a buyer's CAD deck can hold 70+ garments
             output_config={"effort": "medium"},
             # On a policy decline the API re-runs the request on a fallback model it picks.
             betas=["server-side-fallback-2026-07-01"],
@@ -469,14 +473,14 @@ every 50. For each garment named below, give the box around that garment's own p
 on this page, read off the grid as "x0,y0,x1,y1": tight around the garment itself, including its label if the label
 is right next to it, but leaving out other garments, text boxes, colour swatches and logos. When two garments are
 drawn touching (e.g. a top over a bottom), split at the line where one ends and the other begins.
-Answer with one JSON object only: {"boxes": [{"garment": "<name as given>", "box": "x0,y0,x1,y1"}]}. Use "" for a
+Answer with one JSON object only: {"boxes": [{"number": <the garment's number in the list>, "box": "x0,y0,x1,y1"}]}. Use "" for a
 garment that is not on this page."""
 
 
 def call_locate(page_jpeg: bytes, garments: list[tuple[str, str]]) -> dict[str, str]:
     """Boxes for the named garments on one gridded page, by garment name. Kept separate so tests can replace it."""
     client = anthropic.Anthropic()
-    names = "\n".join(f"- {name}: {caption}" if caption else f"- {name}" for name, caption in garments)
+    names = "\n".join(f"{n}. {name}: {caption}" if caption else f"{n}. {name}" for n, (name, caption) in enumerate(garments, 1))
     response = client.messages.create(
         model=MODEL, max_tokens=4000, output_config={"effort": "medium"}, system=LOCATE,
         messages=[{"role": "user", "content": [
@@ -486,7 +490,17 @@ def call_locate(page_jpeg: bytes, garments: list[tuple[str, str]]) -> dict[str, 
     text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
     start, end = text.find("{"), text.rfind("}")
     found = json.loads(text[start:end + 1]).get("boxes", []) if 0 <= start < end else []
-    return {_norm(b.get("garment", "")): str(b.get("box", "")) for b in found if isinstance(b, dict)}
+    return _boxes_by_name(found, garments)
+
+
+def _boxes_by_name(found: list, garments: list[tuple[str, str]]) -> dict[str, str]:
+    """The answer goes by list number: a name often comes back with its description attached, and would not match."""
+    boxes = {}
+    for b in found:
+        number = str(b.get("number", "")).strip() if isinstance(b, dict) else ""
+        if number.isdigit() and 1 <= int(number) <= len(garments):
+            boxes[_norm(garments[int(number) - 1][0])] = str(b.get("box", ""))
+    return boxes
 
 
 def refine_picture_boxes(result: TechPackExtract, paths: list[Path]) -> None:

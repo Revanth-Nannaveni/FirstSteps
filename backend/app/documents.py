@@ -20,6 +20,8 @@ from xml.etree import ElementTree
 import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
+from . import office
+
 Image.MAX_IMAGE_PIXELS = 400_000_000  # buyer TIFFs and page renders are large but trusted uploads
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
@@ -35,7 +37,8 @@ DIRECT_PDF_PAGES = 100
 DIRECT_IMAGE_BYTES = 4_500_000
 MAX_IMAGES = 60  # pages and pictures per request
 MAX_PAYLOAD = 24_000_000  # base64 bytes per request, under the API's 32 MB limit
-MAX_TEXT = 60_000  # characters of spreadsheet or document text per file
+MAX_TEXT = 60_000  # characters of document text per file
+MAX_SHEET_TEXT = 250_000  # characters of a workbook, shared by all its sheets
 
 
 class DocumentError(ValueError):
@@ -56,23 +59,24 @@ class Batch:
     # cannot be opened again for a picture (a zip inside a zip).
     origin: tuple[int, str] | None = None
 
-    def _view(self, name: str, page: int) -> str:
+    def _view(self, name: str, page: int, where: str = "") -> str:
         """Record a page or picture as the next numbered view and return the label shown to the AI before it."""
         if self.origin is None:
             return ""
-        self.views.append({"file": self.origin[0], "member": self.origin[1], "page": page,
-                           "label": f"{name}, page {page + 1}"})
-        return f"[Picture {len(self.views)}: {name}, page {page + 1}]"
+        label = f"{name}, {where or f'page {page + 1}'}"
+        self.views.append({"file": self.origin[0], "member": self.origin[1], "page": page, "label": label})
+        return f"[Picture {len(self.views)}: {label}]"
 
     def room_for(self, size: int, images: int = 1) -> bool:
         return self.images + images <= MAX_IMAGES and self.payload + size <= MAX_PAYLOAD
 
-    def add_image(self, data: bytes, media_type: str, name: str = "", page: int = 0) -> bool:
-        """Add an image; with a name it is a page or picture of that file, numbered so the AI can refer to it."""
+    def add_image(self, data: bytes, media_type: str, name: str = "", page: int = 0, where: str = "") -> bool:
+        """Add an image; with a name it is a page or picture of that file, numbered so the AI can refer to it.
+        `where` replaces "page N" in its label ("slide 3", "picture 2, sheet BB1, row 12")."""
         b64 = base64.standard_b64encode(data).decode()
         if not self.room_for(len(b64)):
             return False
-        if name and (label := self._view(name, page)):
+        if name and (label := self._view(name, page, where)):
             self.blocks.append({"type": "text", "text": label})
         self.blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64}})
         self.images += 1
@@ -94,8 +98,8 @@ class Batch:
         self.payload += len(b64)
         return True
 
-    def add_text(self, title: str, text: str) -> None:
-        text = text[:MAX_TEXT]
+    def add_text(self, title: str, text: str, limit: int = MAX_TEXT) -> None:
+        text = text[:limit]
         self.blocks.append({"type": "text", "text": f"--- {title} ---\n{text}"})
         self.payload += len(text)
 
@@ -166,22 +170,57 @@ def _pdf(name: str, source: Path | bytes, size: int, batch: Batch) -> None:
 
 
 def _sheet(name: str, data: bytes, batch: Batch) -> None:
+    """Every sheet's text, hidden ones too (buyers keep BOM and colourway data there), then the pictures."""
     from openpyxl import load_workbook  # already a dependency for the Excel export
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    parts = []
+    sheets: list[tuple[str, str]] = []  # heading, text
+    same: dict[str, str] = {}  # text -> the first sheet with it: templates repeat a sheet several times
+    names, empty = [], 0
     for ws in wb.worksheets:
+        ws.reset_dimensions()  # some exports state a wrong used range, which would hide rows
         rows = []
-        for row in ws.iter_rows(values_only=True):
+        for number, row in enumerate(ws.iter_rows(values_only=True), 1):
             cells = ["" if v is None else str(v).strip() for v in row]
             while cells and not cells[-1]:
                 cells.pop()
             if any(cells):
-                rows.append("\t".join(cells))
-        if rows:
-            parts.append(f"[sheet {ws.title}]\n" + "\n".join(rows))
+                rows.append(f"row {number}:\t" + "\t".join(cells))
+        if not rows:
+            empty += 1
+            continue
+        text = "\n".join(rows)
+        names.append(ws.title)
+        hidden = "" if ws.sheet_state == "visible" else " (hidden)"
+        if text in same:
+            text = f"(same content as sheet {same[text]})"
+        else:
+            same[text] = ws.title
+        sheets.append((f"[sheet {ws.title}{hidden}]", text))
     wb.close()
-    batch.add_text(f"{name} (spreadsheet)", "\n\n".join(parts))
-    batch.notes.append(f"{name}: spreadsheet, {len(parts)} sheet(s) as text")
+    limit = _fair_limit([len(text) for _, text in sheets], MAX_SHEET_TEXT)
+    cut = [title for title, (_, text) in zip(names, sheets) if len(text) > limit]
+    body = "\n\n".join(f"{heading}\n" + (text if len(text) <= limit else text[:limit] + "\n(the rest of this sheet is left out)")
+                       for heading, text in sheets)
+    batch.add_text(f"{name} (spreadsheet)", body, len(body))
+    note = f"{name}: spreadsheet, {len(sheets)} sheet(s) as text{_embedded(name, data, batch)}"
+    if len(names) > 1:
+        note += f" ({', '.join(names)})"
+    if cut:
+        note += f"; too long, end left out: {', '.join(cut)}"
+    batch.notes.append(note + (f"; {empty} empty sheet(s)" if empty else ""))
+
+
+def _fair_limit(sizes: list[int], budget: int) -> int:
+    """The most characters one sheet may take so that all fit the budget: only the longest sheets are shortened,
+    so one huge lookup list cannot push the sheets after it out."""
+    if sum(sizes) <= budget:
+        return max(sizes, default=0)
+    for n, size in enumerate(sorted(sizes)):
+        share = budget // (len(sizes) - n)
+        if size > share:
+            return share
+        budget -= size
+    return max(sizes)
 
 
 def _csv(name: str, data: bytes, batch: Batch) -> None:
@@ -193,45 +232,42 @@ def _csv(name: str, data: bytes, batch: Batch) -> None:
 
 
 def _pptx(name: str, data: bytes, batch: Batch) -> None:
-    from pptx import Presentation
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
-    deck = Presentation(io.BytesIO(data))
-    texts, pictures, left_out = [], 0, 0
-    for n, slide in enumerate(deck.slides, 1):
-        lines = []
-        for shape in slide.shapes:
-            if shape.has_text_frame and shape.text_frame.text.strip():
-                lines.append(shape.text_frame.text.strip())
-            if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                try:
-                    with Image.open(io.BytesIO(shape.image.blob)) as img:
-                        if batch.add_image(_jpeg(img.copy()), "image/jpeg"):
-                            pictures += 1
-                        else:
-                            left_out += 1
-                except (OSError, ValueError):
-                    left_out += 1
-        if lines:
-            texts.append(f"[slide {n}]\n" + "\n".join(lines))
+    """Each slide as one picture (garments with their labels around them), plus all the text."""
+    texts = [f"[slide {n}]\n{text}" for n, text in enumerate(office.slide_texts(data), 1) if text]
     if texts:
         batch.add_text(f"{name} (slides)", "\n\n".join(texts))
-    note = f"{name}: {len(deck.slides)} slide(s), text and {pictures} picture(s)"
-    batch.notes.append(note + (f"; {left_out} picture(s) left out" if left_out else ""))
+    slides = office.slide_count(data)
+    sent = 0
+    for n, img in office.render_slides(data, LONG_EDGE):
+        if not batch.add_image(_jpeg(img), "image/jpeg", name, n, f"slide {n + 1}"):
+            break
+        sent += 1
+    batch.notes.append(f"{name}: {slides} slide(s), text and {sent} slide picture(s)"
+                       + (f"; {slides - sent} slide picture(s) left out (request full)" if sent < slides else ""))
+
+
+def _embedded(name: str, data: bytes, batch: Batch) -> str:
+    """Add an Excel or Word file's pictures; returns how many for the note ("" when it has none)."""
+    suffix = Path(name).suffix.lower()
+    found = office.embedded_pictures(data, suffix)
+    if not found:
+        return ""
+    sent = 0
+    for n, item in enumerate(found):
+        where = f"picture {n + 1}" + (f", {item.where}" if item.where else "")
+        if not batch.add_image(_jpeg(office.read_part(data, item.part)), "image/jpeg", name, n, where):
+            break
+        sent += 1
+    return f" and {sent} picture(s)" + (f"; {len(found) - sent} picture(s) left out (request full)" if sent < len(found) else "")
 
 
 def _docx(name: str, data: bytes, batch: Batch) -> None:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         xml = z.read("word/document.xml")
-        ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        paragraphs = ["".join(t.text or "" for t in p.iter(f"{ns}t")) for p in ElementTree.fromstring(xml).iter(f"{ns}p")]
-        batch.add_text(f"{name} (document)", "\n".join(p for p in paragraphs if p.strip()))
-        pictures = 0
-        for member in z.namelist():
-            if member.startswith("word/media/") and Path(member).suffix.lower() in IMAGE_TYPES | dict.fromkeys(RASTER):
-                with Image.open(io.BytesIO(z.read(member))) as img:
-                    if batch.add_image(_jpeg(img.copy()), "image/jpeg"):
-                        pictures += 1
-    batch.notes.append(f"{name}: Word document, text and {pictures} picture(s)")
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    paragraphs = ["".join(t.text or "" for t in p.iter(f"{ns}t")) for p in ElementTree.fromstring(xml).iter(f"{ns}p")]
+    batch.add_text(f"{name} (document)", "\n".join(p for p in paragraphs if p.strip()))
+    batch.notes.append(f"{name}: Word document, text{_embedded(name, data, batch)}")
 
 
 def _zip(name: str, data: bytes, batch: Batch, depth: int) -> None:
@@ -345,6 +381,12 @@ def picture(path: Path, member: str, page: int, box: str, edge: int = PICTURE_ED
             img = bitmap.to_pil()
             bitmap.close()
             pg.close()
+    elif suffix == ".pptx":
+        region = _box(box, 1000, 1000)
+        share = max((region[2] - region[0]) / 1000, (region[3] - region[1]) / 1000) if region else 1
+        _, img = next(office.render_slides(source, int(min(edge / max(share, 0.05), 4000)), page))
+    elif suffix in SHEETS or suffix == ".docx":
+        img = office.embedded_image(source, suffix, page)
     else:
         with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
             opened.seek(page)
@@ -352,11 +394,18 @@ def picture(path: Path, member: str, page: int, box: str, edge: int = PICTURE_ED
     region = _box(box, *img.size)
     if region:
         img = img.crop(region)
+    if img.mode not in ("RGB", "L"):  # transparent areas become white, not black
+        rgba = img.convert("RGBA")
+        img = Image.new("RGB", rgba.size, "white")
+        img.paste(rgba, mask=rgba.split()[-1])
     img = img.convert("RGB")
     img.thumbnail((edge, edge))
     out = io.BytesIO()
     img.save(out, "JPEG", quality=88)
     return out.getvalue()
+
+
+GRID_EDGE = 1200  # pixels; smaller pictures are enlarged before the grid is drawn
 
 
 def grid_page(path: Path, member: str, page: int) -> bytes:
@@ -365,6 +414,9 @@ def grid_page(path: Path, member: str, page: int) -> bytes:
     from PIL import ImageDraw, ImageFont
     with Image.open(io.BytesIO(picture(path, member, page, ""))) as page_img:
         img = page_img.convert("RGB")
+    if max(img.size) < GRID_EDGE:  # a spreadsheet thumbnail: the grid's numbers would cover the garments
+        grow = GRID_EDGE / max(img.size)
+        img = img.resize((max(1, round(img.width * grow)), max(1, round(img.height * grow))), Image.LANCZOS)
     width, height = img.size
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)

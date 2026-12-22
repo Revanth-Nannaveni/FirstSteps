@@ -1046,6 +1046,7 @@ function GarmentPicture({ styleId, garment: g }: { styleId: number; garment: Gar
   }, [styleId, key]);
   if (!g.picture_source) return null;
   const file = (g.picture_member ? g.picture_member.split("/").pop() : g.picture_source.replace(/^\d+_/, "")) ?? "";
+  const unit = /\.pptx$/i.test(file) ? "slide" : /\.(xlsx|xlsm|docx)$/i.test(file) ? "picture" : "page";
   return (
     <figure className="garment-picture">
       {url ? (
@@ -1056,7 +1057,7 @@ function GarmentPicture({ styleId, garment: g }: { styleId: number; garment: Gar
         <div className="placeholder small muted">{failed ?? "Loading picture…"}</div>
       )}
       <figcaption className="small muted">
-        <div>{file} · page {(g.picture_page ?? 0) + 1}</div>
+        <div>{file} · {unit} {(g.picture_page ?? 0) + 1}</div>
         {g.picture_caption && <div>{g.picture_caption}</div>}
       </figcaption>
     </figure>

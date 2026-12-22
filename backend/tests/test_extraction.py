@@ -6,7 +6,7 @@ import pytest
 
 from PIL import Image
 
-from app import extraction
+from app import documents, extraction
 from app.product_data import FabricLine, Garment, ProductData
 
 from .test_api import _hm_style, client  # noqa: F401  (client is a fixture)
@@ -172,7 +172,7 @@ def test_pages_are_numbered_and_garment_pictures_cut_out(client, monkeypatch):
     def second_look(page_jpeg, garments):
         looked.append(garments)
         with Image.open(io.BytesIO(page_jpeg)) as img:
-            assert img.size == (400, 300)  # the whole page, with the grid drawn on it
+            assert img.size == (1200, 900)  # the whole page, enlarged, with the grid drawn on it
         return {"bs1": "0,0,500,1000"}  # the exact box replaces the rough one
     monkeypatch.setattr(extraction, "call_locate", second_look)
     style = _hm_style(client)
@@ -280,3 +280,95 @@ def test_reading_and_unsaved_edits_are_kept_as_a_draft_until_saved(client, monke
     assert r.json()["product_draft"] is None
     assert r.json()["product_data"]["garments"][0]["custom_fields"][0]["value"] == "3 languages"
     assert "custom_fields" not in extraction.TEMPLATE  # the AI is not asked for them
+
+
+def _picture_of(colour, size=(200, 100)) -> io.BytesIO:
+    out = io.BytesIO()
+    Image.new("RGB", size, colour).save(out, "PNG")
+    out.seek(0)
+    return out
+
+
+def _colour(data: bytes) -> tuple:
+    with Image.open(io.BytesIO(data)) as img:
+        return img.convert("RGB").getpixel((img.width // 2, img.height // 2))
+
+
+def _near(a, b) -> bool:
+    return all(abs(x - y) < 12 for x, y in zip(a, b))
+
+
+def test_powerpoint_slides_are_seen_whole_and_garments_cut_out(tmp_path):
+    """A slide is one numbered picture, with pictures inside groups in place, and can be cut like a page."""
+    from pptx import Presentation
+    from pptx.util import Inches
+    deck = Presentation()  # 10 x 7.5 in
+    deck.slides.add_slide(deck.slide_layouts[6])
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    group = slide.shapes.add_group_shape()
+    group.shapes.add_picture(_picture_of("red"), Inches(1), Inches(3), Inches(2), Inches(3))
+    group.shapes.add_textbox(Inches(1), Inches(6), Inches(2), Inches(1)).text_frame.text = "Hooded romper"
+    group.left, group.top = Inches(6), Inches(3)  # moved as a group: the picture goes with it
+    path = tmp_path / "1_cads.pptx"
+    deck.save(path)
+    batch = documents.to_batch([path])
+    assert [v["label"] for v in batch.views] == ["cads.pptx, slide 1", "cads.pptx, slide 2"]
+    assert "Hooded romper" in batch.blocks[0]["text"]
+    whole = documents.picture(path, "", 1, "")
+    with Image.open(io.BytesIO(whole)) as img:
+        assert img.size == (1400, 1050)
+        x = next(x for x in range(0, 1400, 20) if _near(img.getpixel((x, 500)), (255, 0, 0)))
+        assert x > 700  # on the right half, where the group was moved
+    with pytest.raises(IndexError):
+        documents.picture(path, "", 5, "")
+
+
+def test_excel_pictures_are_sent_with_their_row_and_shown(tmp_path):
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as SheetImage
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Line"
+    ws["B2"], ws["B5"] = "BS1", "BS2"
+    for colour, cell in (("red", "A2"), ("blue", "A5"), ("green", "A7")):
+        size = (10, 10) if colour == "green" else (200, 100)  # green is an icon, not a garment
+        ws.add_image(SheetImage(_picture_of(colour, size)), cell)
+    path = tmp_path / "2_line.xlsx"
+    wb.save(path)
+    batch = documents.to_batch([path])
+    assert [v["label"] for v in batch.views] == ["line.xlsx, picture 1, sheet Line, row 2", "line.xlsx, picture 2, sheet Line, row 5"]
+    assert "row 5:\t\tBS2" in batch.blocks[0]["text"]
+    assert _near(_colour(documents.picture(path, "", 0, "")), (255, 0, 0))
+    assert _near(_colour(documents.picture(path, "", 1, "")), (0, 0, 255))
+
+
+def test_every_sheet_is_read_even_after_a_huge_one(tmp_path, monkeypatch):
+    """A long lookup sheet is shortened itself; the sheets after it, hidden ones included, are read whole."""
+    from openpyxl import Workbook
+    monkeypatch.setattr(documents, "MAX_SHEET_TEXT", 5000)
+    wb = Workbook()
+    wb.active.title = "Header"
+    wb.active.append(["Style", "AW27-NB-02"])
+    lookups = wb.create_sheet("Lookups")
+    for i in range(2000):
+        lookups.append([f"Choice {i}"])
+    bom = wb.create_sheet("BOM")
+    bom.append(["Body", "95% Cotton 5% Elastane"])
+    bom.sheet_state = "hidden"
+    wb.create_sheet("Copy").append(["Style", "AW27-NB-02"])
+    wb.create_sheet("Blank")
+    path = tmp_path / "3_pack.xlsx"
+    wb.save(path)
+    batch = documents.to_batch([path])
+    text = batch.blocks[0]["text"]
+    assert "[sheet BOM (hidden)]\nrow 1:\tBody\t95% Cotton 5% Elastane" in text
+    assert "[sheet Copy]\n(same content as sheet Header)" in text
+    assert "Choice 0" in text and "Choice 1999" not in text and len(text) < 5500
+    assert batch.notes == ["pack.xlsx: spreadsheet, 4 sheet(s) as text (Header, Lookups, BOM, Copy); "
+                           "too long, end left out: Lookups; 1 empty sheet(s)"]
+
+
+def test_second_look_boxes_are_matched_by_number():
+    found = [{"number": 2, "box": "0,500,1000,1000"}, {"number": "1", "box": "0,0,1000,500"}, {"number": 9, "box": "1,1,2,2"}, "x"]
+    assert extraction._boxes_by_name(found, [("BS1", "blue"), ("BS2", "")]) == {
+        extraction._norm("BS1"): "0,0,1000,500", extraction._norm("BS2"): "0,500,1000,1000"}
