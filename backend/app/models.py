@@ -67,7 +67,13 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(100))
     role: Mapped[str] = mapped_column(String(10), default="maker")  # maker | checker | admin
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    email: Mapped[str | None] = mapped_column(String(120))  # signs in with it; unique, checked when saved
+    password_hash: Mapped[str | None] = mapped_column(String(200))  # None: cannot sign in until an admin sets one
     customers: Mapped[list[Customer]] = relationship(secondary=user_customers, order_by="Customer.name")
+
+    @property
+    def has_password(self) -> bool:
+        return bool(self.password_hash)
 
     @property
     def customer_ids(self) -> list[int]:
@@ -75,6 +81,15 @@ class User(Base):
 
     def can_access(self, customer_id: int) -> bool:
         return self.role == "admin" or customer_id in self.customer_ids
+
+
+class LoginSession(Base):
+    """A signed-in browser. Only the token's hash is kept."""
+    __tablename__ = "login_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
 
 
 # --- Price masters ----------------------------------------------------------

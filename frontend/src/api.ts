@@ -336,8 +336,8 @@ export interface FabricRateResult {
 }
 
 export type Role = "maker" | "checker" | "admin";
-export interface User { id: number; username: string; name: string; role: Role; active: boolean; customer_ids: number[] }
-export type UserIn = Omit<User, "id">;
+export interface User { id: number; username: string; email: string | null; has_password: boolean; name: string; role: Role; active: boolean; customer_ids: number[] }
+export type UserIn = Omit<User, "id" | "has_password"> & { password?: string };
 export interface UserRef { id: number; username: string; name: string }
 
 /** What an enquiry is for. Flags only; no workflow behind them. */
@@ -479,29 +479,16 @@ export interface CompareOut { lines: [string, string, boolean][]; columns: Compa
 
 export class ApiError extends Error {}
 
-// Development sign-in: the backend identifies the caller by username in the X-User header.
-const USER_KEY = "fs-costing-user";
-let username: string | null = null;
-try { username = localStorage.getItem(USER_KEY); } catch { /* storage unavailable */ }
+// Signed in by a cookie the browser sends by itself and scripts cannot read; see backend/app/auth.py.
 let onSignedOut: () => void = () => {};
 
 export const session = {
-  get username() { return username; },
-  set(name: string | null) {
-    username = name;
-    try { if (name) localStorage.setItem(USER_KEY, name); else localStorage.removeItem(USER_KEY); } catch { /* ignore */ }
-  },
   onSignedOut(handler: () => void) { onSignedOut = handler; },
 };
 
 async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  if (username) headers.set("X-User", username);
-  const res = await fetch(`/api${path}`, { ...init, headers });
-  if (res.status === 401) {
-    session.set(null);
-    onSignedOut();
-  }
+  const res = await fetch(`/api${path}`, init);
+  if (res.status === 401) onSignedOut();
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -534,6 +521,8 @@ const send = <T,>(method: string, path: string, body: unknown) =>
 
 export const api = {
   me: () => get<User>("/me"),
+  login: (email: string, password: string) => send<User>("POST", "/login", { email, password }),
+  logout: () => fetchApi("/logout", { method: "POST" }),
   users: () => get<User[]>("/users"),
   createUser: (u: UserIn) => send<User>("POST", "/users", u),
   updateUser: (id: number, u: UserIn) => send<User>("PUT", `/users/${id}`, u),

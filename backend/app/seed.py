@@ -11,6 +11,7 @@ from datetime import date
 from sqlalchemy import select
 
 from . import models
+from .auth import give_sample_users_a_login
 from .db import Base, SessionLocal, engine
 
 SEEDED = date(2026, 1, 1)
@@ -142,6 +143,7 @@ def seed_users(db) -> None:
     for username, name, role, codes in USERS:
         db.add(models.User(username=username, name=name, role=role, customers=[by_code[c] for c in codes]))
     db.commit()
+    give_sample_users_a_login(db)
     print("seeded users")
 
 

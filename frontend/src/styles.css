@@ -137,11 +137,6 @@ table.edit td.w-num { width: 110px; }
 .user-card { margin-top: auto; padding: 12px 10px 0; border-top: 1px solid var(--chrome-hover); display: flex; flex-direction: column; gap: 2px; color: #fff; }
 .user-card .small { color: var(--chrome-muted); }
 .user-card button.link { color: #f8a185; padding: 0; text-align: left; margin-top: 6px; }
-.signin { min-height: 100vh; display: grid; place-items: center; background: var(--chrome); padding: 16px; }
-.signin .card { width: min(380px, 100%); }
-.signin .brand { color: var(--text); padding: 0 0 16px; }
-.signin .brand small { color: var(--muted); }
-.signin ul { margin: 6px 0 0; padding-left: 18px; }
 label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
 fieldset.checks { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px 10px; display: flex; flex-wrap: wrap; gap: 8px 18px; }
 fieldset.checks legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
@@ -255,3 +250,76 @@ label.button-like.disabled { opacity: 0.5; pointer-events: none; }
 .side-by-side th { text-align: left; font-weight: 500; color: var(--muted, #666); width: 28%; }
 .side-by-side tr.differs td { background: #fff4e5; font-weight: 600; }
 .side-by-side tr.garment-row th { color: inherit; font-weight: 700; padding-top: 10px; }
+
+/* Sign-in page: the colours of firststepsindia.com (charcoal, light grey, white and one orange) */
+.login { position: relative; isolation: isolate; min-height: 100vh; overflow: hidden; display: flex; flex-direction: column;
+  background: radial-gradient(ellipse at 50% 38%, #ffffff 0%, #f8f8f8 45%, #ececec 100%); }
+.login-art { position: absolute; inset: 0; z-index: -1; }
+.login-garment { position: absolute; filter: drop-shadow(0 8px 12px rgba(54, 56, 57, .18));
+  animation: login-sway 9s ease-in-out infinite alternate; transform-origin: 50% 0; }
+.login-garment svg { display: block; width: 100%; height: auto; }
+.g1 { left: 2%; top: 4%; width: 10.5vw; --tilt: -7deg; animation-delay: 0s; }
+.g11 { left: 13.5%; top: 5%; width: 11vw; --tilt: 4deg; animation-delay: -2s; }
+.g2 { left: 25%; top: 9%; width: 10vw; --tilt: 6deg; animation-delay: -3s; }
+.g3 { left: 3%; top: 35%; width: 8.5vw; --tilt: 5deg; animation-delay: -5s; }
+.g4 { left: 24%; top: 39%; width: 11vw; --tilt: -5deg; animation-delay: -1.5s; }
+.g15 { left: 13.5%; top: 36%; width: 8.5vw; --tilt: 0deg; animation: none; }
+.g12 { left: 11.5%; top: 59%; width: 11vw; --tilt: -5deg; animation-delay: -4s; }
+.g9 { left: 1.5%; top: 61%; width: 8.5vw; --tilt: 0deg; animation: none; }
+.g5 { right: 25%; top: 6%; width: 10vw; --tilt: -6deg; animation-delay: -4s; }
+.g13 { right: 14%; top: 5%; width: 11vw; --tilt: -4deg; animation-delay: -1s; }
+.g6 { right: 1.2%; top: 7%; width: 10.5vw; --tilt: 7deg; animation-delay: -2s; }
+.g7 { right: 2.5%; top: 36%; width: 9vw; --tilt: -5deg; animation-delay: -6s; }
+.g8 { right: 25%; top: 39%; width: 9.5vw; --tilt: 6deg; animation-delay: -0.5s; }
+.g14 { right: 12.5%; top: 36%; width: 11vw; --tilt: 5deg; animation-delay: -3s; }
+.g10 { right: 6%; top: 61%; width: 11vw; --tilt: 5deg; animation-delay: -3.5s; }
+.login-photo { display: block; width: 100%; height: auto; padding: 5%; background: #fff; border-radius: 3px; box-sizing: border-box; }
+.cost-line { animation: cost-line 14s linear infinite backwards; }
+@keyframes cost-line { 0% { opacity: 0; } 3%, 90% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes login-sway { from { transform: rotate(calc(var(--tilt) - 1.500deg)); } to { transform: rotate(calc(var(--tilt) + 1.500deg)) translateY(6px); } }
+
+.login-center { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 28px 16px; }
+.login-card { width: min(384px, 100%); padding: 22px 24px 28px; border-radius: 20px; border: 1px solid var(--border);
+  background: #fff; box-shadow: 0 16px 44px rgba(54, 56, 57, .20); }
+.login-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.login-head img { display: block; min-width: 0; }
+.login-head > .login-logo { flex: 0 1 178px; }
+.login-head picture img { width: clamp(90px, 28vw, 130px); height: auto; }
+.login-logo { width: 178px; height: auto; margin-left: -4px; }
+.login-about { margin-top: 12px; font-size: 13px; color: var(--muted); }
+.login-card h1 { font-size: 21px; margin: 14px 0 18px; color: var(--text); }
+.login-card label { display: block; margin: 14px 0 6px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.login-input { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
+.login-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(241, 99, 56, .16); }
+.login-input svg { flex: none; width: 17px; height: 17px; fill: none; stroke: var(--muted); stroke-width: 1.700; stroke-linecap: round; stroke-linejoin: round; }
+.login-input input { flex: 1; height: 100%; padding: 0; border: 0; background: none; font-size: 14px; }
+.login-input input:focus { outline: none; }
+.login-input input:-webkit-autofill { -webkit-box-shadow: 0 0 0 40px #f4f4f4 inset; }
+.login-input .login-show { padding: 4px 2px; border: 0; background: none; font-size: 12px; color: var(--muted); }
+.login-input .login-show:hover { background: none; color: var(--accent-ink); }
+.login-submit { width: 100%; height: 42px; margin-top: 20px; border: 0; border-radius: 12px; color: #fff; font-size: 14.500px; font-weight: 600;
+  background: var(--accent); }
+.login-submit:hover:not(:disabled) { background: var(--accent-hover); }
+.login-submit:focus-visible, .login-show:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.login-submit span { margin-left: 6px; }
+
+.login-clients { padding: 0 24px 26px; text-align: center; }
+/* As wide as the client list, so the footprints walk from the first client to the last */
+.login-clients > div { width: fit-content; max-width: 100%; margin: 0 auto; }
+.login-clients picture img { display: block; margin: 0 0 4px; width: 0; min-width: 100%; height: auto; }
+.login-clients span { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: var(--accent-ink); }
+.login-clients ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px clamp(22px, 3vw, 46px); margin: 10px 0 0; padding: 0; list-style: none; }
+.login-clients li { display: grid; place-items: center; height: 32px; font-size: 17px; font-weight: 700; letter-spacing: .02em; color: var(--chrome); }
+.login-clients li img { display: block; max-width: 100px; max-height: 28px; }
+
+@media (max-width: 1200px) {
+  .g2, .g5, .g14, .g15 { display: none; }
+  .g4 { left: 14.5%; top: 33%; width: 10vw; }
+  .g8 { right: 15%; top: 35%; width: 9vw; }
+}
+@media (max-width: 900px) {
+  .login-garment { display: none; opacity: .45; }
+  .g1, .g3, .g6, .g7 { display: block; width: 110px; }
+}
+@media (max-width: 560px) { .login-garment { opacity: .22; } }
+@media (prefers-reduced-motion: reduce) { .login-garment { animation: none; transform: rotate(var(--tilt)); } .cost-line { animation: none; } }

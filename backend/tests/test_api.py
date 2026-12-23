@@ -3,17 +3,27 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi import Depends, Header, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import auth, models
 from app import db as app_db
 from app import seed as seed_module
 from app.main import app
 
 HM = next(s for s in json.loads((Path(__file__).parent / "fixtures" / "legacy_samples.json").read_text())
           if s["source"] == "Costing Structure H&M.xlsx")
+
+
+def user_from_header(x_user: str | None = Header(None), db: Session = Depends(app_db.get_db)) -> models.User:
+    """Stands in for the sign-in, so a test can act as any user by naming them; test_auth.py tests the real one."""
+    user = db.scalar(select(models.User).filter_by(username=x_user or ""))
+    if user is None or not user.active:
+        raise HTTPException(401, "not signed in")
+    return user
 
 
 @pytest.fixture()
@@ -26,6 +36,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr("app.main.engine", test_engine)
     monkeypatch.setattr("app.routers.styles.UPLOAD_DIR", tmp_path)
     seed_module.seed()
+    monkeypatch.setitem(app.dependency_overrides, auth.current_user, user_from_header)
     with TestClient(app) as c:
         c.headers["X-User"] = "maker1"  # works on H&M, Next and George
         yield c

@@ -4,7 +4,7 @@ import { api, type Role, type User, type UserIn } from "../api";
 import { useLoad } from "../hooks";
 import { ROLE_LABEL, useUser } from "../user";
 
-const BLANK: UserIn = { username: "", name: "", role: "maker", active: true, customer_ids: [] };
+const BLANK: UserIn = { username: "", email: "", name: "", role: "maker", active: true, customer_ids: [] };
 
 /** Users, their role (maker, checker, admin) and the customers each can cost. */
 export default function UsersPage() {
@@ -25,9 +25,10 @@ export default function UsersPage() {
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!form) return;
+    const value = { ...form.value, email: form.value.email?.trim() || null, password: form.value.password || undefined };
     try {
-      if (form.id == null) await api.createUser(form.value);
-      else await api.updateUser(form.id, form.value);
+      if (form.id == null) await api.createUser(value);
+      else await api.updateUser(form.id, value);
       setForm(null);
       setError(null);
       users.reload();
@@ -37,7 +38,7 @@ export default function UsersPage() {
   }
 
   function edit(u: User) {
-    const { id, ...value } = u;
+    const { id, has_password: _, ...value } = u;
     setForm({ id, value });
   }
 
@@ -65,6 +66,15 @@ export default function UsersPage() {
             </label>
             <label className="field">Name
               <input required value={form.value.name} onChange={(e) => setForm({ ...form, value: { ...form.value, name: e.target.value } })} />
+            </label>
+            <label className="field">Email (signs in with it)
+              <input required type="email" value={form.value.email ?? ""}
+                     onChange={(e) => setForm({ ...form, value: { ...form.value, email: e.target.value } })} />
+            </label>
+            <label className="field">{form.id == null ? "Password" : "New password (blank keeps the current one)"}
+              <input type="password" autoComplete="new-password" minLength={8} required={form.id == null} value={form.value.password ?? ""}
+                     title="At least 8 characters. A new password signs the user out everywhere."
+                     onChange={(e) => setForm({ ...form, value: { ...form.value, password: e.target.value } })} />
             </label>
             <label className="field">Role
               <select value={form.value.role} onChange={(e) => setForm({ ...form, value: { ...form.value, role: e.target.value as Role } })}>
@@ -98,15 +108,16 @@ export default function UsersPage() {
       <div className="card flush">
         {users.error && <div className="error">{users.error}</div>}
         <table>
-          <thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Customers</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Username</th><th>Email</th><th>Name</th><th>Role</th><th>Customers</th><th>Status</th><th /></tr></thead>
           <tbody>
             {users.data?.map((u) => (
               <tr key={u.id}>
                 <td><strong>{u.username}</strong>{u.id === me.id && <span className="muted small"> (you)</span>}</td>
+                <td>{u.email ?? <span className="muted">None</span>}</td>
                 <td>{u.name}</td>
                 <td><span className={`badge role-${u.role}`}>{ROLE_LABEL[u.role]}</span></td>
                 <td>{u.role === "admin" ? <span className="muted">All</span> : u.customer_ids.map(customerName).join(", ") || <span className="muted">None</span>}</td>
-                <td>{u.active ? "Active" : <span className="muted">Inactive</span>}</td>
+                <td>{u.active ? (u.has_password ? "Active" : "No password yet") : <span className="muted">Inactive</span>}</td>
                 <td><button className="link" onClick={() => edit(u)}>Edit</button></td>
               </tr>
             ))}

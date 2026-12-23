@@ -19,17 +19,17 @@ import { ROLE_LABEL, UserContext } from "./user";
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [checking, setChecking] = useState(!!session.username);
+  const [checking, setChecking] = useState(true);
 
-  // Restore the previous session, and drop back to sign-in if the backend stops recognising the user.
+  // Carry on with a session that is still valid, and drop back to sign-in if the backend stops recognising the user.
   useEffect(() => {
     session.onSignedOut(() => setUser(null));
-    if (session.username) api.me().then(setUser).catch(() => setUser(null)).finally(() => setChecking(false));
+    api.me().then(setUser).catch(() => setUser(null)).finally(() => setChecking(false));
   }, []);
 
   const context = useMemo(() => user && {
     user,
-    signOut: () => { session.set(null); setUser(null); },
+    signOut: () => { api.logout().catch(() => { /* it also ends by itself */ }); setUser(null); },
   }, [user]);
 
   if (checking) return <div className="empty">Loading…</div>;
@@ -67,7 +67,7 @@ export default function App() {
           )}
           <div className="user-card">
             <strong>{context.user.name}</strong>
-            <span className="small">{ROLE_LABEL[context.user.role]} · {context.user.username}</span>
+            <span className="small">{ROLE_LABEL[context.user.role]} · {context.user.email ?? context.user.username}</span>
             <button className="link" onClick={context.signOut}>Sign out</button>
           </div>
         </aside>

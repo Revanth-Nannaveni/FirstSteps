@@ -14,7 +14,7 @@ consumption/SAM prediction.
 | Styles with FSB reference, document upload | Done |
 | Costing preview, saved revisions (price log), status | Done |
 | React frontend: styles, live costing editor, fabric rate calculator, price log, documents, master data | Done (first version) |
-| Users and access: maker / checker / admin roles, users see only their customers, admin-only master changes | Done. Sign-in is by username for development (see below) |
+| Users and access: maker / checker / admin roles, users see only their customers, admin-only master changes | Done. Sign-in is by email and password (see below); company single sign-on is not connected |
 | Costing approval: draft → submitted → approved or rejected (with reason) → released, checked by someone other than the maker | Done |
 | Style enquiry type: costing enquiry, 3D submission, sample development checkboxes | Done |
 
@@ -104,8 +104,14 @@ There are no migrations yet. After a schema change, delete `backend/costing.db` 
 
 ### Users (development)
 
-The seed creates sample users. Sign in with just the username; the app sends it in an `X-User` header.
-This is development-only identification, and password or SSO sign-in replaces it before go-live.
+The seed creates sample users. Sign in with `<username>@firststeps.biz` and the development password in
+`backend/app/auth.py` (`SAMPLE_PASSWORD`; set the environment variable of that name before the first start to use
+another). Sample users of an existing database get the same at the next start.
+
+**Before go-live:** this repository is public, so change the sample users' passwords or make them inactive.
+
+Passwords are stored hashed (scrypt). A session lasts 12 hours, in an HttpOnly cookie; serve the app over https. An
+admin sets each user's email and password under Admin → Users & access; a new password signs that user out everywhere.
 
 | Username | Role | Customers |
 |---|---|---|

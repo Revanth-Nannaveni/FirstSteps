@@ -60,11 +60,20 @@ class UserIn(BaseModel):
     role: Literal["maker", "checker", "admin"] = "maker"
     active: bool = True
     customer_ids: list[int] = []
+    email: str | None = Field(None, max_length=120, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str | None = Field(None, min_length=8, max_length=200)  # sets a new one; None keeps the current
+
+
+class LoginIn(BaseModel):
+    email: str = Field(max_length=120)  # the username works too
+    password: str = Field(max_length=200)
 
 
 class UserOut(ORM):
     id: int
     username: str
+    email: str | None
+    has_password: bool
     name: str
     role: str
     active: bool
