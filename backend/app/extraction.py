@@ -199,7 +199,7 @@ from pathlib import Path
 import anthropic
 from pydantic import BaseModel, ValidationError, create_model, model_validator
 
-from . import documents
+from . import documents, progress
 from .product_data import (COMPONENT_KINDS, OPTIONS, STRICT_FIELDS, Component, FabricLine, Garment, ProductData,
                            _norm)
 
@@ -275,6 +275,7 @@ ReadProductData = create_model(
 
 
 class ModelOutput(_Lenient):
+    garment_count: str = ""  # written first, so the loading bar knows how much is still to come
     pack_description: str = ""
     customer: str = ""
     product_data: ReadProductData = ReadProductData()
@@ -393,6 +394,7 @@ Fill the schema from what the documents show. Rules:
   Boys, 0-24M), size_range as printed; "" when not stated.
 - Leave out every field the document does not state (do not write "" or []), so a pack of many garments stays
   short; always give each garment's name. A blank is better than a guess: blanks are asked of the user.
+- garment_count: always the first field: how many garment entries you are about to write.
 - uncertain: list each field you filled by inference rather than reading it directly, as "<garment>: <field>".
 - pack_description: the document's own name for the pack (e.g. "BABY BOYS 3PK WAFFLE"); customer: the buyer / brand.
 
@@ -416,6 +418,18 @@ def parse_answer(text: str) -> ModelOutput:
         raise ExtractionError(f"the AI's answer could not be read ({type(e).__name__}); try again") from e
 
 
+def written(text: str) -> float:
+    """How much of the answer (0 to 1) is in the text received so far, by the garments started out of those announced."""
+    total = re.search(r'"garment_count"\s*:\s*"?(\d+)', text)
+    start = text.find('"garments"')
+    if start < 0:
+        return 0
+    if '"fabric_lines"' in text[start:]:
+        return 0.95
+    done = max(0, len(re.findall(r'"name"\s*:', text[start:])) - 1)  # the last one is still being written
+    return 0.9 * min(1, done / max(1, int(total.group(1)) if total else 2 * done))
+
+
 def call_model(content: list[dict]) -> TechPackExtract:
     """One request, streamed (a large pack can take minutes to read). Kept separate so tests can replace it."""
     try:
@@ -430,6 +444,12 @@ def call_model(content: list[dict]) -> TechPackExtract:
             system=SYSTEM,
             messages=[{"role": "user", "content": content}],
         ) as stream:
+            bar, text = progress.current.get(), ""
+            bar.at(5, until=20, pace=40)  # the AI looks through the files before it writes anything
+            for piece in stream.text_stream:
+                text += piece
+                if "}" in piece:
+                    bar.at(20 + 60 * written(text))
             response = stream.get_final_message()
     except anthropic.AuthenticationError:
         raise ExtractionError("the Claude API key is missing or invalid (set ANTHROPIC_API_KEY on the server)")
@@ -521,8 +541,10 @@ def refine_picture_boxes(result: TechPackExtract, paths: list[Path]) -> None:
         except Exception:  # noqa: BLE001 - a failed refinement only means the rough box is kept
             return garments, {}
 
+    bar = progress.current.get()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for garments, boxes in pool.map(locate, pages.items()):
+        for n, (garments, boxes) in enumerate(pool.map(locate, pages.items()), 1):
+            bar.at(80 + 19 * n / len(pages))
             for g in garments:
                 box = boxes.get(_norm(g.name), "")
                 if documents._box(box, 1000, 1000):

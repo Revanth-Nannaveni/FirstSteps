@@ -441,3 +441,46 @@ def test_a_reading_that_breaks_or_is_cut_off_says_so(client, monkeypatch):
     styles.stop_interrupted_readings(app_db.engine)
     status = client.get(f"/api/styles/{style['id']}/extract").json()
     assert status["status"] == "failed" and "restarted" in status["error"]
+
+
+def test_progress_follows_the_garments_written(monkeypatch):
+    from app import progress
+    start = '{"garment_count":"4","product_data":{"garments":['
+    assert extraction.written("") == extraction.written(start) == 0
+    two = start + '{"name":"A","colour":"red"},{"name" : "B"},{"name":"C"'
+    assert extraction.written(two) == pytest.approx(0.45)  # two of four finished
+    assert extraction.written(two + '}],"fabric_lines":[{') == 0.95
+    assert 0 < extraction.written(two.replace("garment_count", "x")) < 0.9  # the count was left out
+
+    clock = [0.0]
+    monkeypatch.setattr(progress.time, "monotonic", lambda: clock[0])
+    bar = progress.Progress()
+    bar.at(5, until=20, pace=40)
+    assert bar.percent == 5
+    clock[0] = 40
+    assert 13 <= bar.percent <= 15
+    clock[0] = 9999
+    assert bar.percent == 19 or bar.percent == 20
+    bar.at(10)
+    assert bar.percent >= 19  # never back
+    bar.at(100)
+    assert bar.percent == 99  # not finished until the result is stored
+
+
+def test_reading_reports_its_percentage(client, monkeypatch):
+    from app import progress
+    seen = []
+
+    def extract(paths):
+        progress.current.get().at(42)
+        seen.append(client.get(url).json())
+        return extraction.TechPackExtract(pack_description="", customer="", uncertain=[],
+                                          product_data=ProductData(garments=[Garment(name="Romper")]))
+
+    monkeypatch.setattr(extraction, "extract", extract)
+    style = _hm_style(client)
+    url = f"/api/styles/{style['id']}/extract"
+    _upload(client, style["id"])
+    client.post(url, json={})
+    assert (seen[0]["status"], seen[0]["percent"]) == ("running", 42)
+    assert client.get(url).json()["percent"] is None

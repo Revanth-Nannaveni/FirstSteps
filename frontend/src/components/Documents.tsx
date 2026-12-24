@@ -1,9 +1,9 @@
 import { useState } from "react";
 
-import { api, type StyleDocument } from "../api";
+import { api, uploadAll, type StyleDocument } from "../api";
 import { fmtDate } from "../format";
 import { useLoad } from "../hooks";
-import { WalkingSteps } from "./Gif";
+import WalkingSteps from "./WalkingSteps";
 
 /** Files the browser can show (Illustrator opens as PDF, TIFF is converted); the rest are downloaded. */
 const VIEWABLE = /\.(pdf|ai|png|jpe?g|gif|webp|svg|txt|csv|tiff?|bmp)$/i;
@@ -20,7 +20,7 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
   const [kind, setKind] = useState<string>("techpack");
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);  // "Uploading 2 of 5…"
+  const [busy, setBusy] = useState<{ text: string; percent: number } | null>(null);  // "Uploading 2 of 5…"
 
   /** Open a document in a new tab, or download it when the browser can't show it. The tab is opened before the
    *  file is fetched (with the sign-in header), so the browser does not block it as a pop-up. */
@@ -51,15 +51,8 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
     if (!files.length) return;
     const form = e.target as HTMLFormElement;
     setError(null);
-    const failed: string[] = [];
-    for (const [n, f] of files.entries()) {
-      setBusy(`Uploading ${n + 1} of ${files.length}: ${f.name}…`);
-      try {
-        await api.uploadDocument(styleId, f, kind);
-      } catch (err) {
-        failed.push(`${f.name}: ${(err as Error).message}`);
-      }
-    }
+    const failed = await uploadAll(styleId, files, kind, (percent, n) =>
+      setBusy({ percent, text: `Uploading ${n + 1} of ${files.length}: ${files[n].name}…` }));
     setFiles([]);
     form.reset();
     docs.reload();
@@ -82,7 +75,7 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
             {busy ? "Uploading…" : files.length > 1 ? `Upload ${files.length} files` : "Upload"}
           </button>
         </div>
-        {busy && <WalkingSteps>{busy}</WalkingSteps>}
+        {busy && <WalkingSteps percent={busy.percent}>{busy.text}</WalkingSteps>}
         <p className="muted small" style={{ marginBottom: 0 }}>
           Choose several files at once if needed. To read tech packs, use the Product data tab.
         </p>

@@ -429,11 +429,11 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   api, BLANK_COMPONENT, BLANK_FABRIC_LINE, BLANK_GARMENT, type Component, type CustomField, type Garment, type ProductData,
-  type ProductDataOptions, type ProductDraft, type Style, type TechPackFabricLine,
+  type ProductDataOptions, type ProductDraft, type Style, type TechPackFabricLine, uploadAll,
 } from "../api";
 import { fmtDate } from "../format";
 import { useLoad } from "../hooks";
-import { WalkingSteps } from "./Gif";
+import WalkingSteps from "./WalkingSteps";
 import NumInput from "./NumInput";
 
 type TextKey = { [K in keyof Garment]: Garment[K] extends string ? K : never }[keyof Garment];
@@ -490,6 +490,7 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);  // "Uploading 2 of 5…", "Reading…"
+  const [percent, setPercent] = useState<number | null>(null);  // how far that is, when known
   const following = useRef(0);  // which watch on a reading is the current one
   const latest = useRef(data);
   latest.current = data;
@@ -523,15 +524,10 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
       return false;
     }
     setError(null);
-    const failed: string[] = [];
-    for (const [n, f] of usable.entries()) {
-      setBusy(`Uploading ${n + 1} of ${usable.length}: ${f.name}…`);
-      try {
-        await api.uploadDocument(style.id, f, "techpack");
-      } catch (e) {
-        failed.push(`${f.name} (${(e as Error).message})`);
-      }
-    }
+    const failed = await uploadAll(style.id, usable, "techpack", (sent, n) => {
+      setPercent(sent);
+      setBusy(`Uploading ${n + 1} of ${usable.length}: ${usable[n].name}…`);
+    });
     setBusy(null);
     docs.reload();
     onDocumentsChanged?.();
@@ -546,6 +542,7 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
   /** The one read action: upload any files chosen, then let AI read every uploaded tech pack file. */
   async function readTechPack(files: File[] = []) {
     if (files.length && !(await upload(files))) return;
+    setPercent(0);
     setBusy("Reading the tech pack…");
     setError(null);
     setStatus(null);
@@ -569,6 +566,7 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
         if (!current()) return;
         failures = 0;
         if (reading.status === "running") {
+          setPercent(reading.percent);
           setBusy(`Reading the tech pack… ${duration(reading.seconds)} so far. Large decks take 3 minutes or more; you can leave this page meanwhile.`);
         } else {
           if (reading.status === "done") {
@@ -736,7 +734,7 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
             </>
           )}
         </div>
-        {busy && <WalkingSteps>{busy}</WalkingSteps>}
+        {busy && <WalkingSteps percent={percent}>{busy}</WalkingSteps>}
         {techPacks.length > 0 && (
           <div className="small muted" style={{ marginTop: 8 }}>
             Uploaded: {techPacks.map((d) => d.filename).join(" · ")}

@@ -387,7 +387,7 @@ export interface ProductData {
 export interface TechPackExtract { pack_description: string; customer: string; product_data: ProductData; uncertain: string[]; sources?: string[] }
 /** The latest AI reading and unsaved edits, kept on the server until the product data is saved. */
 /** How the latest AI reading of a style's tech pack is going. */
-export interface Reading { status: "none" | "running" | "done" | "failed"; seconds: number; finished_at: string | null; error: string }
+export interface Reading { status: "none" | "running" | "done" | "failed"; seconds: number; percent: number | null; finished_at: string | null; error: string }
 export interface ProductDraft { product_data: ProductData; read: Omit<TechPackExtract, "product_data"> | null; saved_at?: string }
 export const BLANK_FABRIC_LINE: TechPackFabricLine = {
   garment: "", part: "", fabric_code: "", composition: "", construction: "", gsm: "", colour_code: "", colour_name: "",
@@ -490,8 +490,9 @@ export const session = {
 const invalidField = ({ loc, msg }: { loc: (string | number)[]; msg: string }) =>
   `${loc.slice(1).join(" ")}: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}`;
 
-async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(`/api${path}`, init);
+const fetchApi = async (path: string, init?: RequestInit) => checked(await fetch(`/api${path}`, init));
+
+async function checked(res: Response): Promise<Response> {
   if (res.status === 401) onSignedOut();
   if (!res.ok) {
     let detail = res.statusText;
@@ -507,6 +508,40 @@ async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await fetchApi(path, init)).json() as Promise<T>;
+}
+
+/** Send a form with files; `onSent` hears how much of it (0 to 1) has gone, which fetch cannot tell. */
+async function sendForm<T>(path: string, form: FormData, onSent: (part: number) => void): Promise<T> {
+  const res = await new Promise<Response>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api${path}`);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onSent(e.loaded / e.total); };
+    xhr.onload = () => resolve(new Response(xhr.responseText, { status: xhr.status, statusText: xhr.statusText }));
+    xhr.onerror = () => reject(new Error("could not reach the server"));
+    xhr.send(form);
+  });
+  return (await checked(res)).json() as Promise<T>;
+}
+
+/** Upload files one after another. `onProgress` gets the percentage of all their bytes sent and the file's number
+ *  (from 0). Returns what could not be uploaded, as "name (reason)". */
+export async function uploadAll(styleId: number, files: File[], kind: string,
+                                onProgress: (percent: number, n: number) => void): Promise<string[]> {
+  const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+  const failed: string[] = [];
+  let before = 0;
+  for (const [n, f] of files.entries()) {
+    // 100% is for when the server has stored the last file.
+    const report = (part: number) => onProgress(Math.min(99, Math.floor((100 * (before + part * f.size)) / total)), n);
+    report(0);
+    try {
+      await api.uploadDocument(styleId, f, kind, report);
+    } catch (e) {
+      failed.push(`${f.name} (${(e as Error).message})`);
+    }
+    before += f.size;
+  }
+  return failed;
 }
 
 /** Download a file from the API (with the sign-in header) and save it in the browser. */
@@ -581,11 +616,11 @@ export const api = {
     return URL.createObjectURL(await (await fetchApi(`/styles/${styleId}/garment-picture?${q}`)).blob());
   },
   documents: (styleId: number) => get<StyleDocument[]>(`/styles/${styleId}/documents`),
-  uploadDocument: (styleId: number, file: File, kind: string) => {
+  uploadDocument: (styleId: number, file: File, kind: string, onSent: (part: number) => void) => {
     const form = new FormData();
     form.append("file", file);
     form.append("kind", kind);
-    return request<StyleDocument>(`/styles/${styleId}/documents`, { method: "POST", body: form });
+    return sendForm<StyleDocument>(`/styles/${styleId}/documents`, form, onSent);
   },
 
   previewCosting: (styleId: number, inputs: CostingInput) =>

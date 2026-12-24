@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import documents, export, extraction, models, schemas, services
+from .. import documents, export, extraction, models, progress, schemas, services
 from ..auth import current_user, require_customer
 from ..db import BACKEND_DIR, get_db
 from ..product_data import ProductData
@@ -120,12 +120,17 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+# How far the readings running in this process are, by style.
+_progress: dict[int, progress.Progress] = {}
+
+
 def _reading_out(style: models.Style) -> schemas.ReadingOut:
     r = style.reading
     if not r:
         return schemas.ReadingOut()
     end = datetime.fromisoformat(r["finished_at"]) if r.get("finished_at") else datetime.now()
-    return schemas.ReadingOut(status=r["status"], finished_at=r.get("finished_at"), error=r.get("error", ""),
+    bar = _progress.get(style.id) if r["status"] == "running" else None
+    return schemas.ReadingOut(status=r["status"], percent=bar and bar.percent, finished_at=r.get("finished_at"), error=r.get("error", ""),
                               seconds=max(0, int((end - datetime.fromisoformat(r["started_at"])).total_seconds())))
 
 
@@ -139,6 +144,7 @@ def _in_background(work, *args) -> threading.Thread:
 def _read_tech_pack(bind, style_id: int, started_at: str, paths: list[Path]) -> None:
     """The AI reading itself. Keeps the result as the style's draft, or the reason it failed."""
     draft, error = None, ""
+    bar = progress.current.set(_progress.setdefault(style_id, progress.Progress()))
     try:
         result = extraction.extract(paths)
         draft = {"product_data": result.product_data.model_dump(),
@@ -148,6 +154,8 @@ def _read_tech_pack(bind, style_id: int, started_at: str, paths: list[Path]) -> 
     except Exception:  # noqa: BLE001 - nobody is waiting on this thread: the reason must reach the screen
         log.exception("reading the tech pack of style %s failed", style_id)
         error = "the reading stopped unexpectedly; try again (details are in the server log)"
+    finally:
+        progress.current.reset(bar)
     with Session(bind) as db:
         style = db.get(models.Style, style_id)
         if style is None or (style.reading or {}).get("started_at") != started_at:
@@ -187,6 +195,7 @@ def start_reading(style_id: int, body: schemas.ExtractRequest, db: Session = Dep
     started_at = datetime.now().isoformat()
     style.reading = {"status": "running", "started_at": started_at, "finished_at": None, "error": ""}
     db.commit()
+    _progress[style_id] = progress.Progress()
     out = _reading_out(style)
     _in_background(_read_tech_pack, db.get_bind(), style_id, started_at, [Path(d.stored_path) for d in docs])
     return out

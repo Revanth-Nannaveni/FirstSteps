@@ -492,6 +492,7 @@ class ReadingOut(BaseModel):
     """How the latest AI reading of a style's tech pack is going; its result is the style's product_draft."""
     status: str = "none"  # none | running | done | failed
     seconds: int = 0  # how long it has run, or took
+    percent: int | None = None  # about how far a running one is
     finished_at: str | None = None
     error: str = ""
 

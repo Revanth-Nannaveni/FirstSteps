@@ -9,13 +9,3 @@ export default function Gif({ name, phone, width, height }: { name: string; phon
     </picture>
   );
 }
-
-/** The loading bar: the sign-in page's baby footprints walking across, with what is happening below them. */
-export function WalkingSteps({ children }: { children: string }) {
-  return (
-    <div className="walking-steps">
-      <div role="progressbar" aria-label="Working"><Gif name="steps" phone="steps-short" width={1280} height={58} /></div>
-      <div className="small muted">{children}</div>
-    </div>
-  );
-}
