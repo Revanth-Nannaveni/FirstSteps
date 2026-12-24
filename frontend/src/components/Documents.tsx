@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api, type StyleDocument } from "../api";
 import { fmtDate } from "../format";
 import { useLoad } from "../hooks";
+import { WalkingSteps } from "./Gif";
 
 /** Files the browser can show (Illustrator opens as PDF, TIFF is converted); the rest are downloaded. */
 const VIEWABLE = /\.(pdf|ai|png|jpe?g|gif|webp|svg|txt|csv|tiff?|bmp)$/i;
@@ -19,7 +20,7 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
   const [kind, setKind] = useState<string>("techpack");
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);  // "Uploading 2 of 5…"
 
   /** Open a document in a new tab, or download it when the browser can't show it. The tab is opened before the
    *  file is fetched (with the sign-in header), so the browser does not block it as a pop-up. */
@@ -49,10 +50,10 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
     e.preventDefault();
     if (!files.length) return;
     const form = e.target as HTMLFormElement;
-    setBusy(true);
     setError(null);
     const failed: string[] = [];
-    for (const f of files) {
+    for (const [n, f] of files.entries()) {
+      setBusy(`Uploading ${n + 1} of ${files.length}: ${f.name}…`);
       try {
         await api.uploadDocument(styleId, f, kind);
       } catch (err) {
@@ -64,7 +65,7 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
     docs.reload();
     onChanged?.();
     if (failed.length) setError(`Not uploaded: ${failed.join("; ")}`);
-    setBusy(false);
+    setBusy(null);
   }
 
   return (
@@ -77,10 +78,11 @@ export default function Documents({ styleId, onChanged }: { styleId: number; onC
             {KINDS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
           <input type="file" multiple onChange={(e) => setFiles([...(e.target.files ?? [])])} />
-          <button className="primary" disabled={!files.length || busy}>
+          <button className="primary" disabled={!files.length || !!busy}>
             {busy ? "Uploading…" : files.length > 1 ? `Upload ${files.length} files` : "Upload"}
           </button>
         </div>
+        {busy && <WalkingSteps>{busy}</WalkingSteps>}
         <p className="muted small" style={{ marginBottom: 0 }}>
           Choose several files at once if needed. To read tech packs, use the Product data tab.
         </p>

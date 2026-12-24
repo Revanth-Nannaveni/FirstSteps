@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api, type User } from "../api";
 import { Beanie, Bodysuit, Booties, Dress, Sleepsuit, Sweatshirt } from "../components/BabyGarments";
 import { Calculator, Coins, CostSheet, PriceTag, Threads } from "../components/CostingArt";
+import Gif from "../components/Gif";
 
 /** The clients along the bottom. A logo is a file in public/login/clients; without one the name is shown. */
 const CLIENTS: { name: string; logo?: string }[] = [
@@ -20,18 +21,6 @@ const CLIENTS: { name: string; logo?: string }[] = [
 
 /** A photo from the First Steps website, as a print with a white border. */
 const Photo = ({ name }: { name: string }) => <img className="login-photo" src={`/login/photos/${name}.jpg`} width={480} height={350} alt="" />;
-
-/** An animation from scripts/make_login_gifs.py; a still picture for people who ask for less motion. */
-function Gif({ name, phone, width, height }: { name: string; phone?: string; width: number; height: number }) {
-  return (
-    <picture>
-      {phone && <source srcSet={`/login/${phone}.png`} media="(max-width: 560px) and (prefers-reduced-motion: reduce)" />}
-      <source srcSet={`/login/${name}.png`} media="(prefers-reduced-motion: reduce)" />
-      {phone && <source srcSet={`/login/${phone}.gif`} media="(max-width: 560px)" />}
-      <img src={`/login/${name}.gif`} width={width} height={height} alt="" />
-    </picture>
-  );
-}
 
 /** Sign-in by email and password, over a background of garments, their costing and the clients First Steps makes them for. */
 export default function SignInPage({ onSignedIn }: { onSignedIn: (user: User) => void }) {

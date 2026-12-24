@@ -433,6 +433,7 @@ import {
 } from "../api";
 import { fmtDate } from "../format";
 import { useLoad } from "../hooks";
+import { WalkingSteps } from "./Gif";
 import NumInput from "./NumInput";
 
 type TextKey = { [K in keyof Garment]: Garment[K] extends string ? K : never }[keyof Garment];
@@ -734,8 +735,8 @@ export default function ProductDataForm({ style, onSaved, onDocumentsChanged }: 
               {fileButton("Upload a folder and read", true)}
             </>
           )}
-          {busy && <span className="small muted">{busy}</span>}
         </div>
+        {busy && <WalkingSteps>{busy}</WalkingSteps>}
         {techPacks.length > 0 && (
           <div className="small muted" style={{ marginTop: 8 }}>
             Uploaded: {techPacks.map((d) => d.filename).join(" · ")}

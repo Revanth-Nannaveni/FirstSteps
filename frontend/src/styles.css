@@ -251,6 +251,10 @@ label.button-like.disabled { opacity: 0.5; pointer-events: none; }
 .side-by-side tr.differs td { background: #fff4e5; font-weight: 600; }
 .side-by-side tr.garment-row th { color: inherit; font-weight: 700; padding-top: 10px; }
 
+/* Loading bar: baby footprints (components/Gif.tsx) */
+.walking-steps { margin-top: 14px; }
+.walking-steps img { display: block; width: 100%; height: auto; margin-bottom: 4px; }
+
 /* Sign-in page: the colours of firststepsindia.com (charcoal, light grey, white and one orange) */
 .login { position: relative; isolation: isolate; min-height: 100vh; overflow: hidden; display: flex; flex-direction: column;
   background: radial-gradient(ellipse at 50% 38%, #ffffff 0%, #f8f8f8 45%, #ececec 100%); }

@@ -486,6 +486,10 @@ export const session = {
   onSignedOut(handler: () => void) { onSignedOut = handler; },
 };
 
+/** One value the server refused, as "password: string should have at most 200 characters". What was typed is left out. */
+const invalidField = ({ loc, msg }: { loc: (string | number)[]; msg: string }) =>
+  `${loc.slice(1).join(" ")}: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}`;
+
 async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(`/api${path}`, init);
   if (res.status === 401) onSignedOut();
@@ -493,7 +497,8 @@ async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
     let detail = res.statusText;
     try {
       const body = await res.json();
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      detail = typeof body.detail === "string" ? body.detail
+        : Array.isArray(body.detail) ? body.detail.map(invalidField).join("; ") : JSON.stringify(body.detail);
     } catch { /* non-JSON error */ }
     throw new ApiError(detail);
   }
