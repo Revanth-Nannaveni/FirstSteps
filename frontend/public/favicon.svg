@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The "fs" of the First Steps logo, with bolder strokes so it can be read in a browser tab -->
+  <rect width="64" height="64" rx="14" fill="#f16338"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="5" d="M12 56L39 20C45 12 51 7 54 9.500C57 13 50 19.500 43 24.500L32 32"/>
+    <path stroke-width="4.600" d="M46 32C41 32 38 35 40.500 38.500C43 42 46 44 43.500 48C41 51.500 36 51 34 48"/>
+  </g>
+</svg>
